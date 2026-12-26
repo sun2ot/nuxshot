@@ -19,12 +19,13 @@ use std::{
     process::Command,
     ptr::{null, null_mut},
     sync::mpsc,
-    time::Duration,
 };
 use windows_sys::{
     Win32::{
         Foundation::{HWND, POINT},
+        Graphics::{Dwm::DwmFlush, Gdi::UpdateWindow},
         System::LibraryLoader::GetModuleHandleW,
+        System::Threading::{AttachThreadInput, GetCurrentThreadId},
         UI::{
             HiDpi::GetDpiForWindow, Input::KeyboardAndMouse::*, Shell::*, WindowsAndMessaging::*,
         },
@@ -261,6 +262,41 @@ fn is_close_message(message: u32, param: usize) -> bool {
     message == WM_CLOSE || (message == WM_SYSCOMMAND && (param as u32 & 0xfff0) == SC_CLOSE)
 }
 
+fn restore(window: HWND) {
+    unsafe {
+        let current_thread = GetCurrentThreadId();
+        let target_thread = GetWindowThreadProcessId(window, null_mut());
+        let attached = target_thread != 0 && target_thread != current_thread;
+        if attached {
+            AttachThreadInput(current_thread, target_thread, 1);
+        }
+        ShowWindow(
+            window,
+            if IsIconic(window) != 0 {
+                SW_RESTORE
+            } else {
+                SW_SHOW
+            },
+        );
+        SetWindowPos(
+            window,
+            HWND_TOP,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW,
+        );
+        BringWindowToTop(window);
+        SetForegroundWindow(window);
+        SetActiveWindow(window);
+        SetFocus(window);
+        if attached {
+            AttachThreadInput(current_thread, target_thread, 0);
+        }
+    }
+}
+
 unsafe extern "system" fn subclass(
     window: HWND,
     message: u32,
@@ -315,15 +351,14 @@ fn launch(window: HWND, command: &str, call: Option<HostCall>) {
     if restore {
         unsafe {
             ShowWindow(window, SW_HIDE);
+            UpdateWindow(window);
+            DwmFlush();
         }
     }
     let handle = window as usize;
     let action = command.to_owned();
     std::thread::spawn(move || {
         let result = (|| -> Result<()> {
-            if capture {
-                std::thread::sleep(Duration::from_millis(180));
-            }
             let mut child = Command::new(std::env::current_exe()?)
                 .arg(&action)
                 .spawn()?;
@@ -347,7 +382,7 @@ fn launch(window: HWND, command: &str, call: Option<HostCall>) {
 }
 
 pub fn run(services: &PlatformServices, background: bool) -> Result<()> {
-    let existing = unsafe { FindWindowW(w!("STATIC"), wide(OWNER).as_ptr()) };
+    let existing = unsafe { FindWindowW(null(), wide(TITLE).as_ptr()) };
     if !existing.is_null() {
         if !background {
             unsafe {
@@ -465,15 +500,7 @@ pub fn run(services: &PlatformServices, background: bool) -> Result<()> {
             }
         };
         match action {
-            Some("open") => unsafe {
-                if IsIconic(window) != 0 {
-                    ShowWindow(window, SW_RESTORE);
-                } else {
-                    ShowWindow(window, SW_SHOW);
-                }
-                BringWindowToTop(window);
-                SetForegroundWindow(window);
-            },
+            Some("open") => restore(window),
             Some("quit") => break,
             Some(command) => launch(window, command, None),
             None => (),

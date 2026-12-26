@@ -1,4 +1,4 @@
-Unicode true
+﻿Unicode true
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 !include "MUI2.nsh"
@@ -39,6 +39,7 @@ Section "NuxShot"
     File "..\..\LICENSE"
     File "${STAGE}\THIRD-PARTY-LICENSES.txt"
     WriteUninstaller "$INSTDIR\Uninstall.exe"
+    Delete "$SMPROGRAMS\NuxShot - *.lnk"
     CreateShortcut "$SMPROGRAMS\NuxShot.lnk" "$INSTDIR\nuxshot.exe"
     CreateShortcut "$SMPROGRAMS\NuxShot - 区域截图.lnk" "$INSTDIR\nuxshot.exe" "capture"
     WriteRegStr HKCU "${UNINSTALL_KEY}" "DisplayName" "NuxShot"
@@ -52,7 +53,7 @@ SectionEnd
 
 Section "Uninstall"
     Delete "$SMPROGRAMS\NuxShot.lnk"
-    Delete "$SMPROGRAMS\NuxShot - 区域截图.lnk"
+    Delete "$SMPROGRAMS\NuxShot - *.lnk"
     Delete "$INSTDIR\nuxshot.exe"
     Delete "$INSTDIR\LICENSE"
     Delete "$INSTDIR\THIRD-PARTY-LICENSES.txt"
