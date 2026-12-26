@@ -32,7 +32,6 @@ unsafe extern "C" {
     fn gtk_widget_set_visible(w: Raw, show: i32);
     fn gtk_widget_set_opacity(w: Raw, opacity: f64);
     fn gtk_widget_set_focusable(w: Raw, on: i32);
-    fn gtk_widget_set_can_target(w: Raw, on: i32);
     fn gtk_widget_grab_focus(w: Raw) -> i32;
     fn gtk_widget_queue_draw(w: Raw);
     fn gtk_widget_set_cursor_from_name(w: Raw, s: *const c_char);
@@ -312,10 +311,6 @@ impl Window {
                 if let Some(widget) = preview {
                     gtk_widget_set_halign(widget, 1);
                     gtk_widget_set_valign(widget, 1);
-                    // The preview is informational. Let the full-screen
-                    // drawing area receive clicks anywhere, including over
-                    // the preview card.
-                    gtk_widget_set_can_target(widget, 0);
                 }
             }
             if role == Role::Progress {
@@ -358,7 +353,14 @@ impl Window {
             gtk_gesture_single_set_button(gesture, 0);
             bind(gesture, c"pressed", press as *const ());
             bind(gesture, c"released", release as *const ());
-            gtk_widget_add_controller(area, gesture);
+            if role == Role::Progress {
+                // Capture at the window level so clicks over the preview card
+                // reach the full-screen confirmation surface as well.
+                gtk_event_controller_set_propagation_phase(gesture, 1);
+                gtk_widget_add_controller(win, gesture);
+            } else {
+                gtk_widget_add_controller(area, gesture);
+            }
             let pointer = gtk_event_controller_motion_new();
             bind(pointer, c"motion", motion as *const ());
             gtk_widget_add_controller(area, pointer);
