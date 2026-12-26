@@ -15,7 +15,7 @@ jobs:
       - name: Install Linux development libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libgtk-4-dev libgraphene-1.0-dev libx11-dev libzxing3 libzxing-dev desktop-file-utils meson ninja-build libwayland-dev wayland-protocols gobject-introspection libgirepository1.0-dev valac
+          sudo apt-get install -y pkg-config libgtk-4-dev libgraphene-1.0-dev libx11-dev libzxing3 libzxing-dev desktop-file-utils meson ninja-build libwayland-dev wayland-protocols gobject-introspection libgirepository1.0-dev valac clang lld
           # Ubuntu 24.04 ships GTK3 layer-shell, but not the GTK4 package.
           # Build the maintained GTK4 library so the FFI link is reproducible.
           git clone --depth=1 https://github.com/wmww/gtk4-layer-shell.git "$RUNNER_TEMP/gtk4-layer-shell"
@@ -29,7 +29,14 @@ jobs:
       - name: Rust tests
         run: cargo test --locked
       - name: Release build
-        run: cargo build --locked --release
+        # The optimized binary has a large GTK/NSH dependency graph. LLD
+        # avoids the GNU ld memory spike that previously terminated this step
+        # with exit code 101 after several minutes of linking.
+        env:
+          RUSTFLAGS: -C link-arg=-fuse-ld=lld
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
+          CARGO_PROFILE_RELEASE_LTO: "false"
+        run: cargo build --locked --release --bin nuxshot
       - name: Validate desktop entry
         run: desktop-file-validate packaging/nuxshot.desktop
       - name: Type-check TSX
