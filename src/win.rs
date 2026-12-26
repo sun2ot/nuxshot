@@ -2,6 +2,8 @@ pub mod control;
 mod overlay;
 pub mod screen;
 
+pub const APP_ID: &str = "io.github.sun2ot.nuxshot";
+
 use crate::{
     editor::Action,
     graphics::{Image, pt},

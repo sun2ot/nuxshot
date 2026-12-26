@@ -10,11 +10,27 @@ use super::{
 use serde_json::Value;
 use std::{
     env,
+    mem::size_of,
     os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::Command,
+    ptr::null_mut,
+    time::Duration,
 };
 use tempfile::TempDir;
+use windows::{
+    Data::Xml::Dom::XmlDocument,
+    UI::Notifications::{ToastNotification, ToastNotificationManager},
+    core::HSTRING,
+};
+use windows_sys::{
+    Win32::{
+        System::LibraryLoader::GetModuleHandleW,
+        System::Registry::{HKEY_CURRENT_USER, REG_SZ, RegSetKeyValueW},
+        UI::{Shell::*, WindowsAndMessaging::*},
+    },
+    core::w,
+};
 
 pub use crate::win::{
     control::{WindowsShortcuts, WindowsTray},
@@ -197,11 +213,13 @@ impl DesktopServices for WindowsDesktop {
         })
     }
     fn notify(&self, title: &str, body: &str) -> Result<(), PlatformError> {
-        powershell_status(&format!(
-            "Add-Type -AssemblyName System.Windows.Forms; $n=New-Object Windows.Forms.NotifyIcon; $n.Icon=[Drawing.SystemIcons]::Information; $n.Visible=$true; $n.ShowBalloonTip(3000,\"{}\",\"{}\",[Windows.Forms.ToolTipIcon]::Info); Start-Sleep -Seconds 3; $n.Dispose()",
-            ps_quote(title),
-            ps_quote(body)
-        ))
+        native_toast(title, body).or_else(|toast_error| {
+            native_balloon(title, body).map_err(|balloon_error| {
+                PlatformError::Unavailable(format!(
+                    "Windows notification failed: {toast_error}; fallback failed: {balloon_error}"
+                ))
+            })
+        })
     }
     fn open_path(&self, path: &Path) -> Result<(), PlatformError> {
         Command::new("explorer.exe")
@@ -209,5 +227,155 @@ impl DesktopServices for WindowsDesktop {
             .spawn()
             .map(|_| ())
             .map_err(|error| PlatformError::Unavailable(error.to_string()))
+    }
+}
+
+fn xml_escape(value: &str) -> String {
+    let mut escaped = String::with_capacity(value.len());
+    for character in value.chars() {
+        match character {
+            '&' => escaped.push_str("&amp;"),
+            '<' => escaped.push_str("&lt;"),
+            '>' => escaped.push_str("&gt;"),
+            '"' => escaped.push_str("&quot;"),
+            '\'' => escaped.push_str("&apos;"),
+            '\t' | '\n' | '\r' => escaped.push(character),
+            character if character < ' ' => (),
+            character => escaped.push(character),
+        }
+    }
+    escaped
+}
+
+fn toast_xml(title: &str, body: &str) -> String {
+    let mut lines = format!("<text>{}</text>", xml_escape(title));
+    if !body.is_empty() {
+        lines.push_str(&format!("<text>{}</text>", xml_escape(body)));
+    }
+    format!("<toast><visual><binding template=\"ToastGeneric\">{lines}</binding></visual></toast>")
+}
+
+fn native_toast(title: &str, body: &str) -> Result<(), PlatformError> {
+    register_notification_app()?;
+    let document = XmlDocument::new()
+        .and_then(|document| {
+            document.LoadXml(&HSTRING::from(toast_xml(title, body)))?;
+            Ok(document)
+        })
+        .map_err(|error| PlatformError::Unavailable(format!("无法创建 Windows Toast：{error}")))?;
+    let toast = ToastNotification::CreateToastNotification(&document)
+        .map_err(|error| PlatformError::Unavailable(format!("无法创建 Windows Toast：{error}")))?;
+    let notifier =
+        ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(crate::win::APP_ID))
+            .map_err(|error| {
+                PlatformError::Unavailable(format!("无法连接 Windows Toast：{error}"))
+            })?;
+    notifier
+        .Show(&toast)
+        .map_err(|error| PlatformError::Unavailable(format!("无法显示 Windows Toast：{error}")))
+}
+
+fn registry_string(key: &str, name: &str, value: &str) -> Result<(), PlatformError> {
+    let key = key.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let name = name.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let value = value.encode_utf16().chain([0]).collect::<Vec<_>>();
+    let status = unsafe {
+        RegSetKeyValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            name.as_ptr(),
+            REG_SZ,
+            value.as_ptr().cast(),
+            (value.len() * size_of::<u16>()) as u32,
+        )
+    };
+    if status == 0 {
+        Ok(())
+    } else {
+        Err(PlatformError::Unavailable(format!(
+            "无法注册 Windows 通知应用：错误 {status}"
+        )))
+    }
+}
+
+fn register_notification_app() -> Result<(), PlatformError> {
+    let key = format!("Software\\Classes\\AppUserModelId\\{}", crate::win::APP_ID);
+    registry_string(&key, "DisplayName", "NuxShot")?;
+    let icon = std::env::current_exe()
+        .map_err(|error| PlatformError::Unavailable(format!("无法确定 NuxShot 路径：{error}")))?;
+    registry_string(&key, "IconUri", &icon.to_string_lossy())
+}
+
+fn copy_wide(target: &mut [u16], value: &str) {
+    let mut offset = 0;
+    for character in value.chars() {
+        let mut units = [0; 2];
+        let encoded = character.encode_utf16(&mut units);
+        if offset + encoded.len() >= target.len() {
+            break;
+        }
+        target[offset..offset + encoded.len()].copy_from_slice(encoded);
+        offset += encoded.len();
+    }
+}
+
+fn native_balloon(title: &str, body: &str) -> Result<(), PlatformError> {
+    unsafe {
+        let window = CreateWindowExW(
+            WS_EX_TOOLWINDOW,
+            w!("STATIC"),
+            w!("NuxShot.Notification"),
+            WS_POPUP,
+            0,
+            0,
+            0,
+            0,
+            null_mut(),
+            null_mut(),
+            GetModuleHandleW(null_mut()),
+            null_mut(),
+        );
+        if window.is_null() {
+            return Err(PlatformError::Unavailable(
+                "无法创建 Windows 通知窗口".into(),
+            ));
+        }
+        let mut data = NOTIFYICONDATAW {
+            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: window,
+            uID: 1,
+            uFlags: NIF_ICON | NIF_TIP,
+            hIcon: LoadIconW(null_mut(), IDI_APPLICATION),
+            ..Default::default()
+        };
+        copy_wide(&mut data.szTip, "NuxShot");
+        if Shell_NotifyIconW(NIM_ADD, &data) == 0 {
+            DestroyWindow(window);
+            return Err(PlatformError::Unavailable(
+                "无法创建 Windows 通知区域图标".into(),
+            ));
+        }
+        data.uFlags = NIF_INFO;
+        data.dwInfoFlags = NIIF_INFO;
+        copy_wide(&mut data.szInfoTitle, title);
+        copy_wide(&mut data.szInfo, body);
+        let shown = Shell_NotifyIconW(NIM_MODIFY, &data) != 0;
+        std::thread::sleep(Duration::from_secs(3));
+        Shell_NotifyIconW(
+            NIM_DELETE,
+            &NOTIFYICONDATAW {
+                cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: window,
+                uID: 1,
+                ..Default::default()
+            },
+        );
+        DestroyWindow(window);
+        if !shown {
+            return Err(PlatformError::Unavailable(
+                "无法显示 Windows 通知气泡".into(),
+            ));
+        }
+        Ok(())
     }
 }

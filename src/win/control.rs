@@ -183,6 +183,20 @@ impl TrayProvider for WindowsTray {
     fn start(&self) -> Result<Box<dyn std::any::Any + Send>, PlatformError> {
         unsafe {
             let instance = GetModuleHandleW(null());
+            for class in [w!("STATIC"), TRAY_CLASS] {
+                let old = FindWindowW(class, wide(OWNER).as_ptr());
+                if !old.is_null() {
+                    Shell_NotifyIconW(
+                        NIM_DELETE,
+                        &NOTIFYICONDATAW {
+                            cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                            hWnd: old,
+                            uID: 1,
+                            ..Default::default()
+                        },
+                    );
+                }
+            }
             let class = WNDCLASSW {
                 hInstance: instance,
                 lpfnWndProc: Some(tray_window_proc),
@@ -275,7 +289,7 @@ enum TrayAction {
 }
 
 fn tray_action(message: u32, capture_on_left_click: bool) -> Option<TrayAction> {
-    match message {
+    match message & 0xffff {
         WM_LBUTTONUP | NIN_SELECT | NIN_KEYSELECT => Some(if capture_on_left_click {
             TrayAction::Capture
         } else {
@@ -426,9 +440,10 @@ pub fn run(services: &PlatformServices, background: bool) -> Result<()> {
     let view = AppView::new(
         None,
         AppOptions {
-            app_id: "io.github.sun2ot.nuxshot".into(),
+            app_id: super::APP_ID.into(),
             title: TITLE.into(),
             size: (900, 660),
+            notifications: true,
             ..Default::default()
         },
     )?;
@@ -575,6 +590,14 @@ mod tests {
         assert_eq!(tray_action(WM_LBUTTONUP, true), Some(TrayAction::Capture));
         assert_eq!(tray_action(NIN_SELECT, false), Some(TrayAction::Open));
         assert_eq!(tray_action(NIN_KEYSELECT, true), Some(TrayAction::Capture));
+        assert_eq!(
+            tray_action((7 << 16) | NIN_SELECT, false),
+            Some(TrayAction::Open)
+        );
+        assert_eq!(
+            tray_action((7 << 16) | WM_CONTEXTMENU, false),
+            Some(TrayAction::Menu)
+        );
         assert_eq!(tray_action(WM_LBUTTONDBLCLK, true), Some(TrayAction::Open));
         assert_eq!(tray_action(WM_RBUTTONUP, false), Some(TrayAction::Menu));
         assert_eq!(tray_action(WM_CONTEXTMENU, false), Some(TrayAction::Menu));
