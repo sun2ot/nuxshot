@@ -44,3 +44,5 @@ pub mod windows;
 
 #[cfg(target_os = "linux")]
 pub use linux::current_status;
+#[cfg(windows)]
+pub use windows::current_status;

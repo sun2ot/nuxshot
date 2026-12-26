@@ -29,6 +29,7 @@ const params = host.params as {
   logo: string;
   version: string;
   tray: boolean;
+  shortcutWarning?: string;
   platform?: PlatformStatus;
   shortcuts: { label: string; description: string }[];
 };
@@ -39,11 +40,12 @@ const platform: PlatformStatus = params.platform ?? {
   tray: "未检测",
   architecture: "provider host",
 };
+const windows = platform.session === "Windows";
 const draft = signal(params.settings);
 const page = signal(0);
 const revision = signal(0);
 const message = signal("");
-const warning = signal("");
+const warning = signal(params.shortcutWarning ?? "");
 const error = signal("");
 const saving = signal(false);
 const busyAction = signal("");
@@ -286,8 +288,8 @@ function Capture() {
     <View>
       <Toggle title="框选时显示放大镜" field="magnifier" />
       <Toggle title="单击自动吸附选区" field="snap" />
-      <Toggle title="包含鼠标指针（KWin，长截图除外）" field="cursor" />
-      <Toggle title="截取活动窗口时保留边框（KWin）" field="decoration" />
+      <Toggle title={windows ? "包含鼠标指针（长截图除外）" : "包含鼠标指针（KWin，长截图除外）"} field="cursor" />
+      <Toggle title={windows ? "截取活动窗口时保留边框" : "截取活动窗口时保留边框（KWin）"} field="decoration" />
       <View class={row}>
         <Text class={label}>默认标注颜色</Text>
         <View class="flex-row gap-2">
@@ -337,7 +339,7 @@ function Pin() {
         labels={["自动", "简体中文", "繁体中文", "英语"]}
       />
       <Text class={quiet + " mt-4"}>
-        自动模式使用本机已安装的中英文 Tesseract 语言包。
+        {windows ? "使用 Windows 本地 OCR。自动模式跟随系统语言；缺少语言请在 Windows 语言选项中安装文字识别。" : "自动模式使用本机已安装的中英文 Tesseract 语言包。"}
       </Text>
     </View>
   );
@@ -381,6 +383,7 @@ function Shortcuts() {
             onChange={({ value }: { value: string }) => {
               const shortcuts = draft().shortcuts.slice();
               shortcuts[i] = value;
+              revision.set(revision() + 1);
               draft.set({ ...draft(), shortcuts });
               message.set("有未保存的修改");
               error.set("");
@@ -391,12 +394,14 @@ function Shortcuts() {
       <Text class={quiet + " mt-4"}>
         点击按键框录制组合键，Esc 取消，Backspace 清除。
       </Text>
-      <Button
-        class={chip + " self-start mt-3 bg-[#f4f5fa]"}
-        onPress={() => launch("kde")}
-      >
-        <Text class={label}>KDE 系统快捷键</Text>
-      </Button>
+      {windows ? null : (
+        <Button
+          class={chip + " self-start mt-3 bg-[#f4f5fa]"}
+          onPress={() => launch("kde")}
+        >
+          <Text class={label}>KDE 系统快捷键</Text>
+        </Button>
+      )}
     </View>
   );
 }

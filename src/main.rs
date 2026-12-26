@@ -3,11 +3,11 @@
 #[cfg(target_os = "linux")]
 #[path = "capture.rs"]
 mod capture;
-#[cfg(target_os = "linux")]
-#[path = "editor.rs"]
+#[cfg(any(windows, target_os = "linux"))]
 mod editor;
-#[cfg(target_os = "linux")]
-#[path = "graphics.rs"]
+#[cfg(any(windows, target_os = "linux"))]
+mod frontend;
+#[cfg(any(windows, target_os = "linux"))]
 mod graphics;
 #[cfg(target_os = "linux")]
 #[path = "icons.rs"]
@@ -21,27 +21,25 @@ mod native;
 #[cfg(target_os = "linux")]
 #[path = "output.rs"]
 mod output;
-#[cfg(target_os = "linux")]
-#[path = "panel.rs"]
+#[cfg(any(windows, target_os = "linux"))]
 mod panel;
 #[cfg(target_os = "linux")]
 #[path = "platform.rs"]
 mod platform;
-#[cfg(target_os = "linux")]
-#[path = "preferences.rs"]
+#[cfg(any(windows, target_os = "linux"))]
 mod preferences;
-#[cfg(target_os = "linux")]
-#[path = "scroll.rs"]
+#[cfg(any(windows, target_os = "linux"))]
 mod scroll;
 #[cfg(target_os = "linux")]
 #[path = "settings.rs"]
 mod settings;
-#[cfg(target_os = "linux")]
-#[path = "shortcuts.rs"]
+#[cfg(any(windows, target_os = "linux"))]
 mod shortcuts;
 #[cfg(target_os = "linux")]
 #[path = "tray.rs"]
 mod tray;
+#[cfg(windows)]
+mod win;
 #[cfg(target_os = "linux")]
 #[path = "window.rs"]
 mod window;
@@ -63,7 +61,7 @@ fn main() {
     let mut arguments = std::env::args_os().skip(1);
     let command = arguments
         .next()
-        .unwrap_or_else(|| if cfg!(windows) { "capture" } else { "diagnose" }.into());
+        .unwrap_or_else(|| if cfg!(windows) { "open" } else { "diagnose" }.into());
     let command = command.to_string_lossy();
     if matches!(command.as_ref(), "--version" | "-V") {
         println!("NuxShot {}", env!("CARGO_PKG_VERSION"));
@@ -90,12 +88,12 @@ fn main() {
     {
         let destination = arguments.next().map(std::path::PathBuf::from);
         if arguments.next().is_some() {
-            eprintln!("Usage: nuxshot [capture|full|window] [output.png]");
+            eprintln!("Usage: nuxshot [command] [file.png]");
             std::process::exit(2);
         }
         if let Err(error) = platform::windows::run(&services, &command, destination.as_deref()) {
             eprintln!("NuxShot: {error}");
-            if command == "capture" && destination.is_none() {
+            if destination.is_none() {
                 platform::windows::show_error(&error);
             }
             std::process::exit(1);

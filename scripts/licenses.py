@@ -33,8 +33,10 @@ def license_files(package, roots):
             files.append(roots["quickjs-jit"] / "LICENSE")
         elif name.startswith("rust-i18n-"):
             files.append(roots["rust-i18n"] / "LICENSE")
+        elif name == "alloc-stdlib":
+            files.append(roots["alloc-no-stdlib"] / "LICENSE")
         elif "Apache-2.0" in (package["license"] or "").split("/"):
-            files.append(Path("LICENSE"))
+            files.append(roots["anyhow"] / "LICENSE-APACHE")
         else:
             project = "simd" if name in {"base64-simd", "hex-simd", "vsimd"} else name
             files.append(Path("packaging/licenses") / f"{project}.license")

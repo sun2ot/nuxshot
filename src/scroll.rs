@@ -1,10 +1,14 @@
+use crate::graphics::*;
+#[cfg(target_os = "linux")]
 use crate::{
     capture::{self, Screen},
-    graphics::*,
     platform,
     window::{self, Event, Window},
 };
-use anyhow::{Result, bail, ensure};
+#[cfg(target_os = "linux")]
+use anyhow::bail;
+use anyhow::{Result, ensure};
+#[cfg(target_os = "linux")]
 use std::time::{Duration, Instant};
 
 // Look for the same content in successive frames. Matching two separated
@@ -60,21 +64,28 @@ fn displacement(a: &Image, b: &Image) -> Option<usize> {
     (!ambiguous).then_some(offset)
 }
 
-struct Strip {
+pub(crate) struct Strip {
     last: Image,
     data: Vec<u8>,
 }
 impl Strip {
-    fn new(first: Image) -> Self {
+    pub(crate) fn new(first: Image) -> Self {
         Self {
             data: first.pixels().to_vec(),
             last: first,
         }
     }
-    fn height(&self) -> usize {
+    pub(crate) fn finish(self, first: usize) -> Result<Image> {
+        ensure!(
+            self.height() > first,
+            "未检测到可拼接的内容，请在选区内缓慢向下滚动"
+        );
+        Image::from_bytes(self.last.w, self.height() as i32, &self.data)
+    }
+    pub(crate) fn height(&self) -> usize {
         self.data.len() / (4 * self.last.w as usize)
     }
-    fn push(&mut self, next: Image) -> Result<bool> {
+    pub(crate) fn push(&mut self, next: Image) -> Result<bool> {
         ensure!(
             next.w == self.last.w && next.h == self.last.h,
             "滚动期间显示比例发生变化"
@@ -100,7 +111,7 @@ impl Strip {
 }
 
 // Prefer the right edge, then the left, then a horizontal gap.
-fn preview_bounds(b: Rect, r: Rect) -> Rect {
+pub(crate) fn preview_bounds(b: Rect, r: Rect) -> Rect {
     let width = 224_f64.min(b.w);
     let height = (b.h * 0.56).clamp(220., 480.).min(b.h);
     let y = r.y.clamp(0., b.h - height);
@@ -132,13 +143,13 @@ fn preview_bounds(b: Rect, r: Rect) -> Rect {
     rect((b.w - width - 8.).max(0.), y, width, height.floor())
 }
 
-fn overlaps(a: Rect, b: Rect) -> bool {
+pub(crate) fn overlaps(a: Rect, b: Rect) -> bool {
     a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
 }
 
 impl Strip {
     // Sample only the visible tail. Memory and work stay bounded as the strip grows.
-    fn thumbnail(&self, width: usize, height: usize) -> Vec<u8> {
+    pub(crate) fn thumbnail(&self, width: usize, height: usize) -> Vec<u8> {
         let stride = self.last.w as usize;
         let rows = self.height();
         let scale = stride as f64 / width as f64;
@@ -162,6 +173,7 @@ impl Strip {
         rgb
     }
 
+    #[cfg(target_os = "linux")]
     fn frame(&self, bounds: Rect, pause: u64) -> Result<serde_json::Value> {
         use nsh_platform_linux::gtk4::{
             gdk_pixbuf::{Colorspace, Pixbuf},
@@ -182,6 +194,7 @@ impl Strip {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn pump_for(duration: Duration) {
     let start = Instant::now();
     while start.elapsed() < duration {
@@ -190,6 +203,7 @@ fn pump_for(duration: Duration) {
     }
 }
 
+#[cfg(target_os = "linux")]
 pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
     ensure!(r.w >= 90. && r.h >= 120., "请框选至少 90 × 120 的滚动区域");
     let area = rect(
@@ -299,15 +313,7 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
                 .map_err(anyhow::Error::msg)?;
         }
     }
-    ensure!(
-        strip.height() > first,
-        "未检测到可拼接的内容，请在选区内缓慢向下滚动"
-    );
-    Ok(Some(Image::from_bytes(
-        strip.last.w,
-        strip.height() as i32,
-        &strip.data,
-    )?))
+    Ok(Some(strip.finish(first)?))
 }
 
 #[cfg(test)]

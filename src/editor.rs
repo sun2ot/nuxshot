@@ -161,6 +161,7 @@ enum Drag {
 pub struct Editor {
     pub image: Image,
     pub bounds: Rect,
+    pub viewport: Rect,
     pub selection: Option<Rect>,
     pub cursor: Point,
     pub tool: Tool,
@@ -176,6 +177,7 @@ impl Editor {
     pub fn new(image: Image, width: f64, height: f64) -> Self {
         Self {
             bounds: rect(0., 0., width, height),
+            viewport: rect(0., 0., width, height),
             sx: image.w as f64 / width,
             sy: image.h as f64 / height,
             image,
@@ -288,13 +290,16 @@ impl Editor {
                 return None;
             }
         }
+        if !self.bounds.has(p) {
+            return None;
+        }
         self.reset();
         self.drag = Some(Drag::Select(p));
         None
     }
     pub fn motion(&mut self, p: Point) {
+        self.cursor = self.viewport.constrain(p);
         let p = self.bounds.constrain(p);
-        self.cursor = p;
         match &mut self.drag {
             None => (),
             Some(Drag::Select(origin)) => self.selection = Some(Rect::between(*origin, p)),

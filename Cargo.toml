@@ -1,6 +1,6 @@
 [package]
 name = "nuxshot"
-version = "0.5.1"
+version = "0.6.0"
 license = "LicenseRef-MITNC-1.1"
 edition = "2024"
 publish = false
@@ -11,18 +11,31 @@ serde_json = "1"
 tempfile = "3"
 image = { version = "0.25", default-features = false, features = ["png"] }
 
-[target.'cfg(target_os = "linux")'.dependencies]
+[target.'cfg(any(windows, target_os = "linux"))'.dependencies]
 anyhow = "1"
 nsh-core = { version = "=0.11.0", default-features = false }
+nsh-base = { version = "=0.11.0", default-features = false }
+nsh-engine = { version = "=0.11.0", default-features = false }
+
+[target.'cfg(windows)'.dependencies]
+nsh-platform-windows = { version = "=0.11.0", default-features = false, features = ["js", "svg"] }
+windows = { version = "0.62", features = ["Media_Ocr", "Graphics_Imaging", "Storage_Streams", "Globalization", "Win32_System_Ole"] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_GdiPlus", "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_HiDpi",
+    "Win32_UI_Shell", "Win32_System_LibraryLoader", "Win32_System_DataExchange", "Win32_System_Memory",
+] }
+base64 = "0.22"
+rxing = { version = "0.9.4", default-features = false, features = ["decoders", "qrcode", "oned", "datamatrix", "encoding_rs"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
 nsh-platform-linux = { version = "=0.11.0", default-features = false, features = ["js"] }
 futures-channel = "0.3"
 futures-util = "0.3"
-nsh-base = { version = "=0.11.0", default-features = false }
 ksni = { version = "0.3", features = ["blocking"] }
 zbus = { version = "5", default-features = false, features = ["blocking-api", "tokio"] }
-nsh-engine = { version = "=0.11.0", default-features = false }
 
-[target.'cfg(target_os = "linux")'.build-dependencies]
+[target.'cfg(any(target_os = "linux", windows))'.build-dependencies]
 nsh-base = { version = "=0.11.0", default-features = false }
 nsh-bundler = { version = "=0.11.0", default-features = false, features = ["bundle"] }
 

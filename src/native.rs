@@ -83,17 +83,7 @@ use nsh_platform_linux::{
 };
 use std::{cell::Cell, sync::mpsc};
 
-use nsh_engine::{Bundle, Policy};
-use serde_json::json;
-pub fn frontend(source: &str) -> App {
-    let policy = Policy {
-        declared: Some(
-            nsh_core::access::Capabilities::from_json(&json!({"host":true})).unwrap_or_default(),
-        ),
-        ..Default::default()
-    };
-    App::Js(Bundle::source(source.to_owned()).with_policy(policy))
-}
+pub use crate::frontend::frontend;
 
 pub(crate) fn app_view() -> Rc<AppView> {
     AppView::new(AppOptions {

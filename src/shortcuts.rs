@@ -9,16 +9,22 @@ use std::{
     path::{Path, PathBuf},
 };
 use tempfile::NamedTempFile;
+#[cfg(target_os = "linux")]
 use zbus::{
     MatchRule,
     blocking::{Connection, MessageIterator, Proxy},
     message::Type,
 };
 
+#[cfg(target_os = "linux")]
 pub const COMPONENT: &str = "nuxshot";
+#[cfg(target_os = "linux")]
 const SERVICE: &str = "org.kde.kglobalaccel";
+#[cfg(target_os = "linux")]
 const OBJECT: &str = "/kglobalaccel";
+#[cfg(target_os = "linux")]
 const INTERFACE: &str = "org.kde.KGlobalAccel";
+#[cfg(target_os = "linux")]
 const COMPONENT_INTERFACE: &str = "org.kde.kglobalaccel.Component";
 const SHIFT_MODIFIER: u32 = 0x0200_0000;
 const CTRL_MODIFIER: u32 = 0x0400_0000;
@@ -228,6 +234,7 @@ impl Settings {
     }
 }
 
+#[cfg(target_os = "linux")]
 fn settings_path() -> Result<PathBuf> {
     let base = env::var_os("XDG_CONFIG_HOME")
         .filter(|value| !value.is_empty())
@@ -239,6 +246,14 @@ fn settings_path() -> Result<PathBuf> {
         })
         .context("未找到用户配置目录")?;
     Ok(base.join("nuxshot").join("settings.ini"))
+}
+
+#[cfg(windows)]
+fn settings_path() -> Result<PathBuf> {
+    let base = env::var_os("APPDATA")
+        .filter(|value| !value.is_empty())
+        .context("未找到 APPDATA")?;
+    Ok(PathBuf::from(base).join("NuxShot/settings.ini"))
 }
 
 fn parse_keystroke(value: &str) -> Result<Keystroke> {
@@ -284,6 +299,7 @@ fn qt_key(stroke: Keystroke) -> Option<i32> {
     Some(code as i32)
 }
 
+#[cfg(target_os = "linux")]
 fn action_descriptor(action: ShortcutAction) -> Vec<String> {
     vec![
         COMPONENT.to_owned(),
@@ -308,6 +324,7 @@ pub fn bindings(settings: &Settings) -> Result<Vec<ShortcutBinding>> {
 
 /// Applies data-only shortcut bindings. Platform adapters call this function;
 /// settings parsing and persistence stay outside the provider.
+#[cfg(target_os = "linux")]
 pub fn apply_bindings(connection: &Connection, bindings: &[ShortcutBinding]) -> Result<()> {
     let proxy = Proxy::new(connection, SERVICE, OBJECT, INTERFACE)
         .context("无法连接 KDE 全局快捷键服务")?;
@@ -351,10 +368,13 @@ pub fn apply_bindings(connection: &Connection, bindings: &[ShortcutBinding]) -> 
     Ok(())
 }
 
+#[cfg(target_os = "linux")]
 const PRESENT: u32 = 2;
+#[cfg(target_os = "linux")]
 const NO_AUTOLOAD: u32 = 4;
 
 /// Listens for KGlobalAccel activation signals in a background thread.
+#[cfg(target_os = "linux")]
 pub fn start_listener(
     connection: Connection,
     mut on_action: impl FnMut(ShortcutAction) + Send + 'static,
@@ -402,7 +422,7 @@ mod tests {
             "cmd+f3".into(),
             "ctrl+shift+w".into(),
         ]);
-        settings.preferences.directory = "/tmp/我的 截图".into();
+        settings.preferences.directory = dir.path().join("我的 截图");
         settings.preferences.scroll_pause = 5;
         settings.normalize().unwrap();
         assert_eq!(
@@ -427,6 +447,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn qt_key_codes_match_kde_and_dbus_types() {
         let stroke = parse_keystroke("ctrl+alt+s").unwrap();
         assert_eq!(qt_key(stroke), Some(0x0c00_0053));

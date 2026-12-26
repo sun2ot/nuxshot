@@ -36,9 +36,9 @@ struct Panel {
 }
 impl Panel {
     fn new(e: &Editor, r: Rect) -> Self {
-        let cols = if e.bounds.w >= 652. {
+        let cols = if e.viewport.w >= 652. {
             18
-        } else if e.bounds.w >= 346. {
+        } else if e.viewport.w >= 346. {
             9
         } else {
             6
@@ -47,12 +47,12 @@ impl Panel {
         let height = (18 / cols) as f64 * 35. + 12.;
         let style = e.tool != Tool::Move;
         let total = height + if style { 46. } else { 0. };
-        let x = (r.right() - width).clamp(6., (e.bounds.w - width - 6.).max(6.));
-        let above = r.bottom() + total + 13. > e.bounds.h && r.y > total + 14.;
+        let x = (r.right() - width).clamp(6., (e.viewport.w - width - 6.).max(6.));
+        let above = r.bottom() + total + 13. > e.viewport.h && r.y > total + 14.;
         let y = if above {
             r.y - height - 10.
         } else {
-            (r.bottom() + 10.).min(e.bounds.h - total - 6.)
+            (r.bottom() + 10.).min(e.viewport.h - total - 6.)
         };
         Self {
             bar: rect(x, y, width, height),
@@ -88,6 +88,7 @@ impl Panel {
         items
     }
 }
+#[cfg(target_os = "linux")]
 pub fn buttons(e: &Editor) -> Option<Rect> {
     let bar = Panel::new(e, e.selection?).bar;
     e.idle().then_some(bar.inset(6.))
@@ -264,6 +265,11 @@ fn toolbar(c: &Canvas, e: &Editor, r: Rect) {
             c.circle(b.mid(), 7.5);
             continue;
         }
+        #[cfg(windows)]
+        if a == Action::Tool(e.tool) || a == Copy {
+            c.block(b.inset(1.), 8., MINT, 0.32);
+        }
+        #[cfg(target_os = "linux")]
         if !matches!(a, Size(_)) {
             continue;
         }
@@ -272,11 +278,12 @@ fn toolbar(c: &Canvas, e: &Editor, r: Rect) {
         }
         c.save();
         c.translate(b.mid().x, b.mid().y);
-        icon(c, a, PAPER);
+        let disabled = (a == Undo && !e.can_undo()) || (a == Redo && !e.can_redo());
+        icon(c, a, if disabled { 0x728197 } else { PAPER });
         c.restore();
     }
     if let Some((b, title)) = hover {
-        let x = b.mid().x.clamp(86., e.bounds.w.max(172.) - 86.);
+        let x = b.mid().x.clamp(86., e.viewport.w.max(172.) - 86.);
         let y = if b.y > 40. {
             b.y - 23.
         } else {
@@ -291,15 +298,15 @@ fn loupe(c: &Canvas, e: &Editor) {
         return;
     }
     let p = e.cursor;
-    if !e.bounds.has(p) {
+    if !e.viewport.has(p) {
         return;
     }
-    let x = if p.x + 160. > e.bounds.w {
+    let x = if p.x + 160. > e.viewport.w {
         p.x - 154.
     } else {
         p.x + 22.
     };
-    let y = if p.y + 176. > e.bounds.h {
+    let y = if p.y + 176. > e.viewport.h {
         p.y - 170.
     } else {
         p.y + 22.

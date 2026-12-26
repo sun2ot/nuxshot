@@ -1,13 +1,14 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     println!("cargo:rerun-if-changed=ui/App.tsx");
     println!("cargo:rerun-if-changed=ui/Preview.tsx");
-    #[cfg(target_os = "linux")]
-    build_linux_ui()?;
+    println!("cargo:rerun-if-changed=ui/model.ts");
+    #[cfg(any(target_os = "linux", windows))]
+    build_ui()?;
     Ok(())
 }
 
-#[cfg(target_os = "linux")]
-fn build_linux_ui() -> Result<(), Box<dyn std::error::Error>> {
+#[cfg(any(target_os = "linux", windows))]
+fn build_ui() -> Result<(), Box<dyn std::error::Error>> {
     let sets = vec![
         nsh_base::registry_of([
             nsh_base::parts::core as nsh_base::parts::Part,
@@ -28,6 +29,7 @@ fn build_linux_ui() -> Result<(), Box<dyn std::error::Error>> {
         })?;
         std::fs::write(out.join(format!("{name}.js")), bundle.code)?;
     }
+    #[cfg(target_os = "linux")]
     for soname in [
         "libgtk4-layer-shell.so.0",
         "libgtk-4.so.1",
