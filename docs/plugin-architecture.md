@@ -159,12 +159,13 @@ pub trait ProviderSelector<T> {
 
 Example Linux order:
 
-| Capability | Wayland | X11 | KDE enhancement | Fallback |
+| Capability | Wayland | X11 | KDE/wlroots enhancement | Fallback |
 |---|---:|---:|---:|---:|
-| Display/area screenshot | Portal 100 | X11 100 | KWin 90 | Spectacle 20 |
-| Active-window screenshot | Portal 100 | X11/EWMH 90 | KWin 100 | Spectacle 20 |
-| Global shortcuts | Portal 100 | Portal 100 | KGlobalAccel 90 | In-app only |
-| Tray | StatusNotifier 80 | StatusNotifier 80 | KDE status item 90 | No tray |
+| Desktop/display screenshot | Portal 100 | X11 100 | KWin/grim 90 | None |
+| Fixed area screenshot | Portal 0 | X11 100 | KWin/grim 90 | ScreenCast phase |
+| Window screenshot | Portal selector 100 | X11/EWMH 100 | KWin active-window 110 | ScreenCast phase |
+| Global shortcuts | Portal 100 | Portal/KDE 90 | KGlobalAccel 90 | CLI binding |
+| Tray | StatusNotifier 80 | StatusNotifier 80 | Desktop shell 90 | No tray |
 
 The numbers are policy defaults, not hard-coded `if KDE` branches. Users can
 override a provider in preferences, and a provider can be disabled without
@@ -180,8 +181,8 @@ separate application architectures.
 
 `linux-portal` owns all `xdg-desktop-portal` calls, request handles,
 permission/cancellation handling and URI-to-frame conversion. It is the
-primary backend for Wayland because applications cannot safely read another
-surface or place arbitrary global windows themselves.
+mandatory route in a sandbox and the capability fallback for Wayland sessions
+without a capture manager in `wl_registry`.
 
 The overlay is a normal NSH/GTK window that edits the returned frozen frame;
 it does not assume that it can capture the desktop pixels underneath it. For
@@ -201,11 +202,12 @@ KGlobalAccel. It may win for operations it supports, but it must not be the
 only implementation. If the KWin service disappears, the resolver can select
 portal or X11 for the next request.
 
-### Compatibility helpers
+### Wayland enhancements
 
-Spectacle and shell commands belong in `linux-compat`, behind the same
-`CaptureProvider` contract, with a low score and a diagnostic warning. This
-keeps a missing helper from breaking the primary backends.
+`linux-wayland-wlroots-enhancement` uses `grim` as the current screencopy
+bridge after the host confirms a supported registry manager. KDE's KWin
+ScreenShot2 is an enhancement only when the KDE service is present. Both are
+optional and can be absent without changing the portal fallback route.
 
 ## 6. NSH shell versus native platform plugins
 
@@ -366,7 +368,7 @@ Every built-in provider runs the same contract suite:
    manifests and fake-service tests. No behavior change.
 2. **Host extraction**: move current `main.rs` orchestration into `host` and
    inject a `PlatformServices` bundle.
-3. **Linux adapters**: wrap current X11, KWin and Spectacle code as independent
+3. **Linux adapters**: wrap current X11, KWin and wlroots code as independent
    providers; move GTK/NSH settings into `nsh-shell`.
 4. **Portal-first**: implement `linux-portal`, resolver scoring and diagnostics.
 5. **Desktop services**: extract clipboard, paths, notifications, tray and
@@ -392,19 +394,17 @@ The first implementation slices are now present in `src/platform/`:
   `sdk.rs` contains provider traits; `host.rs` owns composition and capture
   capability checks; `plugins.rs` validates manifests and computes grants.
 - `linux.rs` owns Linux session detection and backend status reporting.
-- `linux_legacy.rs` adapts the existing X11/KWin capture path to
-  `CaptureProvider`, including display, window, area and desktop requests. The
-  `full` command already runs through `CaptureService -> CaptureRequest ->
-  PixelBuffer` before entering the editor/output path.
+- `linux_capture.rs` contains the native X11 provider and the Wayland
+  compositor enhancement provider. Session routing is owned by
+  `CaptureService`; the `full`, `window`, region and editor-freeze paths all
+  enter through `CaptureService -> CaptureRequest -> PixelBuffer`.
 - `linux_desktop.rs` adapts notifications, XDG picture paths and `xdg-open`.
 - `linux_clipboard.rs` adapts X11/Wayland image and text clipboard operations.
 - `linux_shortcuts.rs` adapts KGlobalAccel; settings become data-only
   `ShortcutBinding` values before reaching the provider.
 - `linux_portal.rs` implements the xdg-desktop-portal Screenshot request and
-  response lifecycle; the host selects it on Wayland when the portal owns the
-  session bus and otherwise uses legacy capture. The current overlay still
-  uses the legacy provider, by design, until an interactive provider seam is
-  extracted.
+  response lifecycle; the host selects it as the Wayland primary and routes
+  unsupported fixed-area requests to compositor enhancements.
 - `host::CaptureService::execute` is the business facade for desktop/display/
   window/area capture, so command code no longer hand-builds provider requests.
 - `plugins.rs` now includes a versioned JSON message protocol and a host-side
@@ -421,7 +421,7 @@ The first implementation slices are now present in `src/platform/`:
   `cargo check --target` jobs on Windows/macOS; WiX and `.app` manifests are
   checked in.
 
-The tray provider, native Windows/macOS API calls, external process transport,
-and real desktop integration tests remain open. The legacy Linux provider
-remains deliberately visible as a compatibility backend for window/area capture
-and for sessions where the portal is absent.
+The direct wlroots protocol bindings, ScreenCast+PipeWire stream provider,
+Wayland clipboard lifetime service and real desktop integration tests remain
+open. These are explicit Phase 2/3 follow-ups, not alternate capture
+architectures.

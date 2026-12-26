@@ -55,10 +55,9 @@ Maintainer: sun2ot <84566015+sun2ot@users.noreply.github.com>
 Installed-Size: $size
 Depends: ${deps#shlibs:Depends=}, wl-clipboard, xclip, libnotify-bin, xdg-utils, librsvg2-common
 Recommends: tesseract-ocr, tesseract-ocr-eng, tesseract-ocr-chi-sim, fonts-noto-cjk
-Suggests: kde-spectacle
 Description: Rust and Native Shell screenshot tool
  Select, annotate, copy and pin screenshots on Linux desktops.
- Supports portal and legacy capture, manual scrolling, offline OCR and barcodes.
+ Supports Wayland protocol and X11 capture, manual scrolling, offline OCR and barcodes.
 EOF
 "$stage/usr/bin/nuxshot" --version
 dpkg-deb --root-owner-group -Zxz -z6 --build "$stage" "dist/nuxshot_${version}_${arch}.deb"

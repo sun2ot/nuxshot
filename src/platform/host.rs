@@ -1,4 +1,4 @@
-#![allow(dead_code)] // host composition grows as each legacy service is migrated.
+#![allow(dead_code)] // host composition grows as each provider is integrated.
 
 //! Host-owned provider composition and backend selection.
 
@@ -10,17 +10,20 @@ use super::windows::{
 };
 use super::{
     core::{
-        Capability, CaptureRequest, CaptureTarget, CapturedFrame, DisplayInfo, PlatformError,
-        SessionKind,
+        BackendCaps, Capability, CaptureRequest, CaptureTarget, CapturedFrame, DisplayInfo,
+        PlatformError, SessionKind,
     },
     plugins::CapabilityGrant,
     sdk::{CaptureProvider, ClipboardProvider, DesktopServices, ShortcutProvider, TrayProvider},
 };
 #[cfg(target_os = "linux")]
 use super::{
-    linux_clipboard::LinuxClipboard, linux_desktop::LegacyLinuxDesktop,
-    linux_legacy::LegacyLinuxCapture, linux_portal::PortalCapture,
-    linux_shortcuts::KdeGlobalShortcuts, linux_tray::StatusNotifierTray,
+    linux_capture::{WaylandEnhancement, X11Capture, detect_wayland_protocols},
+    linux_clipboard::LinuxClipboard,
+    linux_desktop::LinuxDesktop,
+    linux_portal::PortalCapture,
+    linux_shortcuts::LinuxShortcuts,
+    linux_tray::StatusNotifierTray,
 };
 use std::path::Path;
 #[cfg(target_os = "linux")]
@@ -207,11 +210,11 @@ impl PlatformServices {
                 grant: grant.clone(),
             }),
             shortcuts: Box::new(GuardedShortcuts {
-                inner: Box::new(KdeGlobalShortcuts::new(connection)),
+                inner: Box::new(LinuxShortcuts::new(connection)),
                 grant: grant.clone(),
             }),
             desktop: Box::new(GuardedDesktop {
-                inner: Box::new(LegacyLinuxDesktop),
+                inner: Box::new(LinuxDesktop),
                 grant: grant.clone(),
             }),
             tray: Box::new(GuardedTray {
@@ -231,6 +234,9 @@ impl PlatformServices {
                 BackendSelection {
                     id: "windows-native",
                     reason: "Windows Graphics/GDI provider",
+                    caps: BackendCaps::INSTANT_FREEZE
+                        .union(BackendCaps::WINDOW_GEOMETRY)
+                        .union(BackendCaps::CUSTOM_OVERLAY),
                 },
             )),
             clipboard: Box::new(GuardedClipboard {
@@ -262,6 +268,7 @@ impl PlatformServices {
                 BackendSelection {
                     id: "macos-native",
                     reason: "ScreenCaptureKit/screencapture provider",
+                    caps: BackendCaps::INSTANT_FREEZE.union(BackendCaps::CUSTOM_OVERLAY),
                 },
             )),
             clipboard: Box::new(GuardedClipboard {
@@ -297,10 +304,10 @@ impl PlatformServices {
 }
 
 /// The host-owned capture seam. The editor talks to this wrapper rather than
-/// selecting X11, KWin or portal code itself.
+/// selecting session protocols or desktop enhancements itself.
 pub struct CaptureService {
     provider: Box<dyn CaptureProvider>,
-    fallback: Option<Box<dyn CaptureProvider>>,
+    fallbacks: Vec<Box<dyn CaptureProvider>>,
     grant: CapabilityGrant,
     pub selection: BackendSelection,
 }
@@ -313,6 +320,27 @@ pub enum CaptureAction {
     Area(super::core::Rect),
 }
 
+#[cfg(target_os = "linux")]
+struct UnavailableCapture {
+    id: &'static str,
+    message: String,
+}
+
+#[cfg(target_os = "linux")]
+impl CaptureProvider for UnavailableCapture {
+    fn id(&self) -> &'static str {
+        self.id
+    }
+
+    fn displays(&self) -> Result<Vec<DisplayInfo>, PlatformError> {
+        Err(PlatformError::Unavailable(self.message.clone()))
+    }
+
+    fn capture(&self, _request: CaptureRequest) -> Result<CapturedFrame, PlatformError> {
+        Err(PlatformError::Unavailable(self.message.clone()))
+    }
+}
+
 impl CaptureService {
     pub fn from_provider(
         provider: Box<dyn CaptureProvider>,
@@ -321,7 +349,7 @@ impl CaptureService {
     ) -> Self {
         Self {
             provider,
-            fallback: None,
+            fallbacks: Vec::new(),
             grant,
             selection,
         }
@@ -329,41 +357,154 @@ impl CaptureService {
 
     #[cfg(target_os = "linux")]
     pub fn linux() -> Self {
-        if std::env::var_os("WAYLAND_DISPLAY").is_some()
-            && let Ok(provider) = PortalCapture::connect()
-        {
-            let fallback = Self::legacy_linux();
-            return Self {
-                provider: Box::new(provider),
-                fallback: Some(fallback.provider),
-                grant: CapabilityGrant::allow([
-                    Capability::ScreenCapture,
-                    Capability::WindowCapture,
-                ]),
-                selection: BackendSelection {
-                    id: "linux-portal",
-                    reason: "Wayland portal is available",
+        let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
+        let x11 = std::env::var_os("DISPLAY").is_some();
+        let grant = CapabilityGrant::allow([Capability::ScreenCapture, Capability::WindowCapture]);
+        let override_backend = backend_override();
+        let portal_requested = is_sandboxed() || override_backend == Some("portal");
+        let x11_requested = override_backend == Some("x11")
+            || (override_backend.is_none() && !wayland && x11 && !portal_requested);
+        let wayland_requested = override_backend == Some("wayland") || wayland;
+        let portal = if portal_requested || wayland_requested {
+            PortalCapture::connect()
+                .ok()
+                .map(|provider| Box::new(provider) as Box<dyn CaptureProvider>)
+        } else {
+            None
+        };
+        let enhancement =
+            || -> Box<dyn CaptureProvider> { Box::new(WaylandEnhancement::new(is_kde_session())) };
+
+        if portal_requested {
+            return match portal {
+                Some(provider) => Self {
+                    provider,
+                    fallbacks: vec![enhancement()],
+                    grant,
+                    selection: BackendSelection {
+                        id: "linux-portal",
+                        reason: "portal forced by sandbox or MYSHOT_BACKEND",
+                        caps: BackendCaps::empty(),
+                    },
+                },
+                None => Self {
+                    provider: Box::new(UnavailableCapture {
+                        id: "linux-portal",
+                        message: "xdg-desktop-portal 不可用".into(),
+                    }),
+                    fallbacks: Vec::new(),
+                    grant,
+                    selection: BackendSelection {
+                        id: "linux-portal",
+                        reason: "portal required by sandbox or MYSHOT_BACKEND",
+                        caps: BackendCaps::empty(),
+                    },
                 },
             };
         }
-        Self::legacy_linux()
-    }
-
-    #[cfg(target_os = "linux")]
-    pub fn legacy_linux() -> Self {
+        if wayland_requested && !x11_requested {
+            let protocol_caps = detect_wayland_protocols();
+            let kde = is_kde_session();
+            let direct_caps = protocol_caps.backend_caps().union(if kde {
+                BackendCaps::WINDOW_GEOMETRY
+            } else {
+                BackendCaps::empty()
+            });
+            if protocol_caps.can_capture() {
+                let mut fallbacks = Vec::new();
+                if let Some(provider) = portal {
+                    fallbacks.push(provider);
+                }
+                return Self {
+                    provider: enhancement(),
+                    fallbacks,
+                    grant,
+                    selection: BackendSelection {
+                        id: "linux-wayland",
+                        reason: "Wayland Registry capture protocol available",
+                        caps: direct_caps,
+                    },
+                };
+            }
+            if let Some(provider) = portal {
+                return Self {
+                    provider,
+                    fallbacks: vec![enhancement()],
+                    grant,
+                    selection: BackendSelection {
+                        id: "linux-portal",
+                        reason: "Wayland Registry has no capture manager; portal fallback",
+                        caps: BackendCaps::empty(),
+                    },
+                };
+            }
+            if kde {
+                return Self {
+                    provider: enhancement(),
+                    fallbacks: Vec::new(),
+                    grant,
+                    selection: BackendSelection {
+                        id: "linux-wayland-kde",
+                        reason: "KWin enhancement; portal unavailable",
+                        caps: BackendCaps::WINDOW_GEOMETRY,
+                    },
+                };
+            }
+            return Self {
+                provider: Box::new(UnavailableCapture {
+                    id: "linux-wayland",
+                    message: "Wayland 未提供截图协议且 xdg-desktop-portal 不可用".into(),
+                }),
+                fallbacks: Vec::new(),
+                grant,
+                selection: BackendSelection {
+                    id: "linux-wayland",
+                    reason: "Wayland capture protocols and portal unavailable",
+                    caps: BackendCaps::empty(),
+                },
+            };
+        }
+        if !x11_requested {
+            return Self {
+                provider: Box::new(UnavailableCapture {
+                    id: "linux-unknown",
+                    message: "未检测到 Wayland 或 X11 会话".into(),
+                }),
+                fallbacks: Vec::new(),
+                grant,
+                selection: BackendSelection {
+                    id: "linux-unknown",
+                    reason: "session protocol unavailable",
+                    caps: BackendCaps::empty(),
+                },
+            };
+        }
         Self {
-            provider: Box::new(LegacyLinuxCapture),
-            fallback: None,
-            grant: CapabilityGrant::allow([Capability::ScreenCapture, Capability::WindowCapture]),
+            provider: Box::new(X11Capture),
+            fallbacks: Vec::new(),
+            grant,
             selection: BackendSelection {
-                id: "linux-legacy",
-                reason: "compatibility backend",
+                id: "linux-x11",
+                reason: "native X11 protocol backend",
+                caps: BackendCaps::INSTANT_FREEZE
+                    .union(BackendCaps::WINDOW_GEOMETRY)
+                    .union(BackendCaps::CUSTOM_OVERLAY)
+                    .union(BackendCaps::PERSISTENT_SESSION),
             },
         }
     }
 
     pub fn displays(&self) -> Result<Vec<DisplayInfo>, PlatformError> {
-        self.provider.displays()
+        let mut providers = std::iter::once(&self.provider).chain(self.fallbacks.iter());
+        let mut last = PlatformError::Unsupported("display enumeration");
+        while let Some(provider) = providers.next() {
+            match provider.displays() {
+                Ok(displays) => return Ok(displays),
+                Err(PlatformError::Unsupported(_)) => continue,
+                Err(error) => last = error,
+            }
+        }
+        Err(last)
     }
 
     pub fn capture(&self, request: CaptureRequest) -> Result<CapturedFrame, PlatformError> {
@@ -376,15 +517,47 @@ impl CaptureService {
         if !self.grant.allows(capability) {
             return Err(PlatformError::PermissionDenied(capability));
         }
-        match self.provider.capture(request.clone()) {
-            Ok(frame) => Ok(frame),
-            Err(PlatformError::Unsupported(_)) => self
-                .fallback
-                .as_ref()
-                .ok_or(PlatformError::Unsupported("capture target"))?
-                .capture(request),
-            Err(error) => Err(error),
+        let mut providers = std::iter::once(&self.provider).chain(self.fallbacks.iter());
+        let mut last = PlatformError::Unsupported("capture target");
+        while let Some(provider) = providers.next() {
+            match provider.capture(request.clone()) {
+                Ok(frame) => return Ok(frame),
+                Err(PlatformError::Unsupported(_)) => continue,
+                Err(error @ PlatformError::Unavailable(_)) => last = error,
+                Err(error) => return Err(error),
+            }
         }
+        Err(last)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn capture_displays(
+        &self,
+        displays: &[DisplayInfo],
+        include_cursor: bool,
+        include_decoration: bool,
+    ) -> Result<Vec<CapturedFrame>, PlatformError> {
+        if displays.is_empty() {
+            return Err(PlatformError::Unavailable("没有可捕获的显示器".into()));
+        }
+        if self.provider.id() == "linux-portal" {
+            let frame = self.capture(CaptureRequest {
+                target: CaptureTarget::Desktop,
+                include_cursor,
+                include_decoration,
+            })?;
+            return split_desktop_frame(frame, displays);
+        }
+        displays
+            .iter()
+            .map(|display| {
+                self.capture(CaptureRequest {
+                    target: CaptureTarget::Display(display.id.clone()),
+                    include_cursor,
+                    include_decoration,
+                })
+            })
+            .collect()
     }
 
     pub fn execute(&self, action: CaptureAction) -> Result<CapturedFrame, PlatformError> {
@@ -400,6 +573,64 @@ impl CaptureService {
             include_decoration: true,
         })
     }
+}
+
+#[cfg(target_os = "linux")]
+fn split_desktop_frame(
+    frame: CapturedFrame,
+    displays: &[DisplayInfo],
+) -> Result<Vec<CapturedFrame>, PlatformError> {
+    if displays.len() == 1 {
+        return Ok(vec![frame]);
+    }
+    let left = displays
+        .iter()
+        .map(|display| display.bounds.x)
+        .fold(f64::INFINITY, f64::min);
+    let top = displays
+        .iter()
+        .map(|display| display.bounds.y)
+        .fold(f64::INFINITY, f64::min);
+    let width = displays
+        .iter()
+        .map(|display| display.bounds.right() - left)
+        .fold(0., f64::max);
+    let height = displays
+        .iter()
+        .map(|display| display.bounds.bottom() - top)
+        .fold(0., f64::max);
+    if width <= 0. || height <= 0. {
+        return Err(PlatformError::InvalidData("显示器布局无效"));
+    }
+    let scale_x = frame.pixels.width as f64 / width;
+    let scale_y = frame.pixels.height as f64 / height;
+    displays
+        .iter()
+        .map(|display| {
+            let bounds = display.bounds;
+            let x = ((bounds.x - left) * scale_x).round().max(0.) as u32;
+            let y = ((bounds.y - top) * scale_y).round().max(0.) as u32;
+            let right = ((bounds.right() - left) * scale_x)
+                .round()
+                .min(frame.pixels.width as f64) as u32;
+            let bottom = ((bounds.bottom() - top) * scale_y)
+                .round()
+                .min(frame.pixels.height as f64) as u32;
+            let pixels =
+                frame
+                    .pixels
+                    .crop(x, y, right.saturating_sub(x), bottom.saturating_sub(y))?;
+            Ok(CapturedFrame {
+                pixels,
+                origin: super::core::Point {
+                    x: bounds.x,
+                    y: bounds.y,
+                },
+                scale: display.scale,
+                source: format!("{}/display", frame.source),
+            })
+        })
+        .collect()
 }
 
 impl CaptureProvider for CaptureService {
@@ -429,17 +660,86 @@ impl BackendDescriptor {
 pub struct BackendSelection {
     pub id: &'static str,
     pub reason: &'static str,
+    pub caps: BackendCaps,
 }
-pub fn select_capture_backend(session: SessionKind, portal_available: bool) -> BackendSelection {
-    if portal_available && matches!(session, SessionKind::Wayland) {
+
+#[cfg(target_os = "linux")]
+fn is_kde_session() -> bool {
+    [
+        std::env::var("XDG_CURRENT_DESKTOP").ok(),
+        std::env::var("XDG_SESSION_DESKTOP").ok(),
+        std::env::var("KDE_FULL_SESSION").ok(),
+    ]
+    .into_iter()
+    .flatten()
+    .flat_map(|value| {
+        value
+            .split(':')
+            .map(str::to_ascii_uppercase)
+            .collect::<Vec<_>>()
+    })
+    .any(|value| value == "KDE" || value == "PLASMA" || value == "1")
+}
+
+#[cfg(target_os = "linux")]
+fn is_sandboxed() -> bool {
+    std::path::Path::new("/.flatpak-info").exists() || std::env::var_os("SNAP").is_some()
+}
+
+#[cfg(target_os = "linux")]
+fn normalize_backend_override(value: &str) -> Option<&'static str> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "portal" => Some("portal"),
+        "wayland" | "wlroots" => Some("wayland"),
+        "x11" => Some("x11"),
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn backend_override() -> Option<&'static str> {
+    std::env::var("MYSHOT_BACKEND")
+        .ok()
+        .and_then(|value| normalize_backend_override(&value))
+}
+
+pub fn select_capture_backend(
+    session: SessionKind,
+    wayland_protocol_available: bool,
+    portal_available: bool,
+) -> BackendSelection {
+    if matches!(session, SessionKind::X11) {
+        BackendSelection {
+            id: "linux-x11",
+            reason: "native X11 protocol backend",
+            caps: BackendCaps::INSTANT_FREEZE
+                .union(BackendCaps::WINDOW_GEOMETRY)
+                .union(BackendCaps::CUSTOM_OVERLAY)
+                .union(BackendCaps::PERSISTENT_SESSION),
+        }
+    } else if wayland_protocol_available && matches!(session, SessionKind::Wayland) {
+        BackendSelection {
+            id: "linux-wayland",
+            reason: "Wayland capture protocol backend",
+            caps: BackendCaps::INSTANT_FREEZE.union(BackendCaps::CUSTOM_OVERLAY),
+        }
+    } else if portal_available && matches!(session, SessionKind::Wayland) {
         BackendSelection {
             id: "linux-portal",
-            reason: "Wayland portal is available",
+            reason: "Wayland portal fallback; capture protocol unavailable",
+            caps: BackendCaps::empty(),
+        }
+    } else if matches!(session, SessionKind::Wayland) {
+        BackendSelection {
+            id: "linux-wayland",
+            reason: "Wayland capture protocol and portal unavailable",
+            caps: BackendCaps::empty(),
         }
     } else {
         BackendSelection {
-            id: "linux-legacy",
-            reason: "portal unavailable; using compatibility backend",
+            id: "linux-unknown",
+            reason: "session protocol unavailable",
+            caps: BackendCaps::empty(),
         }
     }
 }
@@ -447,17 +747,33 @@ pub fn select_capture_backend(session: SessionKind, portal_available: bool) -> B
 mod tests {
     use super::*;
     #[test]
-    fn wayland_prefers_portal() {
+    fn wayland_protocol_is_preferred() {
         assert_eq!(
-            select_capture_backend(SessionKind::Wayland, true).id,
+            select_capture_backend(SessionKind::Wayland, true, true).id,
+            "linux-wayland"
+        );
+    }
+
+    #[test]
+    fn wayland_uses_portal_when_protocol_is_unavailable() {
+        assert_eq!(
+            select_capture_backend(SessionKind::Wayland, false, true).id,
             "linux-portal"
         );
     }
     #[test]
-    fn portal_is_not_selected_without_wayland() {
+    fn x11_is_not_replaced_by_portal() {
         assert_eq!(
-            select_capture_backend(SessionKind::X11, true).id,
-            "linux-legacy"
+            select_capture_backend(SessionKind::X11, false, true).id,
+            "linux-x11"
+        );
+    }
+
+    #[test]
+    fn wayland_without_protocol_or_portal_is_unavailable() {
+        assert_eq!(
+            select_capture_backend(SessionKind::Wayland, false, false).id,
+            "linux-wayland"
         );
     }
 
@@ -496,6 +812,7 @@ mod tests {
             BackendSelection {
                 id: "recording",
                 reason: "contract test",
+                caps: BackendCaps::empty(),
             },
         );
         service
@@ -534,7 +851,7 @@ mod tests {
         struct Fallback;
         impl CaptureProvider for Fallback {
             fn id(&self) -> &'static str {
-                "legacy"
+                "fallback"
             }
             fn displays(&self) -> Result<Vec<DisplayInfo>, PlatformError> {
                 Ok(Vec::new())
@@ -550,11 +867,12 @@ mod tests {
         }
         let service = CaptureService {
             provider: Box::new(Unsupported),
-            fallback: Some(Box::new(Fallback)),
+            fallbacks: vec![Box::new(Fallback)],
             grant: CapabilityGrant::allow([Capability::ScreenCapture]),
             selection: BackendSelection {
                 id: "portal",
                 reason: "primary",
+                caps: BackendCaps::empty(),
             },
         };
         let frame = service

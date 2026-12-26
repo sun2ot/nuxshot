@@ -330,11 +330,11 @@ pub fn apply_bindings(connection: &Connection, bindings: &[ShortcutBinding]) -> 
         .context("无法连接 KDE 全局快捷键服务")?;
     let mut conflicts = Vec::new();
     // Migrate only v0.3 desktop shortcuts still bound to our original defaults.
-    for (action, legacy) in [
+    for (action, shortcut_id) in [
         (ShortcutAction::Capture, "_launch"),
         (ShortcutAction::Pin, "Pin"),
     ] {
-        let id = vec!["nuxshot.desktop", legacy, "NuxShot", action.label()];
+        let id = vec!["nuxshot.desktop", shortcut_id, "NuxShot", action.label()];
         let previous: Vec<i32> = proxy.call("shortcut", &id)?;
         if previous
             == [qt_key(parse_keystroke(action.default_keys())?).context("无效的默认快捷键")?]

@@ -22,12 +22,38 @@ fn lock(name: &str) -> Result<File> {
     Ok(file)
 }
 
+fn capture_editor_frames(screens: &[Screen]) -> Result<Vec<Image>> {
+    let service = platform::host::CaptureService::linux();
+    let displays = service
+        .displays()
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    ensure!(
+        displays.len() == screens.len(),
+        "显示器列表在捕获和遮罩之间发生变化"
+    );
+    service
+        .capture_displays(
+            &displays,
+            preferences::current().cursor,
+            preferences::current().decoration,
+        )?
+        .into_iter()
+        .map(|frame| {
+            Image::from_bytes(
+                frame.pixels.width as i32,
+                frame.pixels.height as i32,
+                &frame.pixels.rgba,
+            )
+        })
+        .collect()
+}
+
 fn capture_ui(screens: &[Screen], initial: Option<Image>) -> Result<()> {
     let _lock = lock("capture")?;
     let loaded = initial.is_some();
     let images = match initial {
         Some(image) => vec![image],
-        None => capture::freeze(screens)?,
+        None => capture_editor_frames(screens)?,
     };
     let windows: Vec<_> = screens
         .iter()
@@ -200,8 +226,16 @@ fn diagnose() -> Result<()> {
         serde_json::Value::String(capture.selection.id.into()),
     );
     status.insert(
+        "capture_backend_reason".into(),
+        serde_json::Value::String(capture.selection.reason.into()),
+    );
+    status.insert(
+        "backend_caps".into(),
+        serde_json::Value::Number(capture.selection.caps.bits().into()),
+    );
+    status.insert(
         "capture_fallback".into(),
-        serde_json::Value::String("unsupported target -> compatibility provider".into()),
+        serde_json::Value::String("unsupported target -> protocol-specific enhancement".into()),
     );
     status.insert(
         "capabilities".into(),
@@ -268,8 +302,8 @@ fn run() -> Result<()> {
         std::thread::sleep(Duration::from_secs(preferences::current().delay))
     }
     window::init()?;
-    // Full-screen capture now resolves through the platform contract. Avoid
-    // probing the legacy screen list in the host before the provider runs.
+    // Full-screen capture resolves through the platform contract. The screen
+    // list below is only the GTK overlay geometry, not a capture backend.
     let screens = if cmd == "full" {
         Vec::new()
     } else {

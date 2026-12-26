@@ -24,6 +24,16 @@ pub struct Rect {
     pub h: f64,
 }
 
+impl Rect {
+    pub const fn right(self) -> f64 {
+        self.x + self.w
+    }
+
+    pub const fn bottom(self) -> f64 {
+        self.y + self.h
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct PixelBuffer {
     pub width: u32,
@@ -48,6 +58,27 @@ impl PixelBuffer {
             rgba,
         })
     }
+
+    pub fn crop(&self, x: u32, y: u32, width: u32, height: u32) -> Result<Self, PlatformError> {
+        let right = x
+            .checked_add(width)
+            .ok_or(PlatformError::InvalidData("pixel crop overflow"))?;
+        let bottom = y
+            .checked_add(height)
+            .ok_or(PlatformError::InvalidData("pixel crop overflow"))?;
+        if width == 0 || height == 0 || right > self.width || bottom > self.height {
+            return Err(PlatformError::InvalidData("pixel crop out of bounds"));
+        }
+        let stride = self.width as usize * 4;
+        let row = width as usize * 4;
+        let mut rgba = vec![0; row * height as usize];
+        for line in 0..height as usize {
+            let source = (y as usize + line) * stride + x as usize * 4;
+            let target = line * row;
+            rgba[target..target + row].copy_from_slice(&self.rgba[source..source + row]);
+        }
+        Self::new(width, height, rgba)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -55,6 +86,32 @@ pub enum SessionKind {
     Wayland,
     X11,
     Unknown,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct BackendCaps(u32);
+
+impl BackendCaps {
+    pub const INSTANT_FREEZE: Self = Self(1 << 0);
+    pub const WINDOW_GEOMETRY: Self = Self(1 << 1);
+    pub const CUSTOM_OVERLAY: Self = Self(1 << 2);
+    pub const PERSISTENT_SESSION: Self = Self(1 << 3);
+
+    pub const fn empty() -> Self {
+        Self(0)
+    }
+
+    pub const fn union(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
+    pub const fn contains(self, other: Self) -> bool {
+        self.0 & other.0 == other.0
+    }
+
+    pub const fn bits(self) -> u32 {
+        self.0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -74,6 +74,37 @@ pub fn x11() -> bool {
     }
 }
 
+pub fn grim(area: Option<Rect>, include_cursor: bool) -> Result<Image> {
+    let mut command = Command::new("grim");
+    if include_cursor {
+        command.arg("-c");
+    }
+    if let Some(area) = area {
+        command.args([
+            "-g",
+            &format!(
+                "{},{} {}x{}",
+                area.x.round() as i32,
+                area.y.round() as i32,
+                area.w.round() as i32,
+                area.h.round() as i32
+            ),
+        ]);
+    }
+    let output = command
+        .arg("-")
+        .output()
+        .context("无法启动 grim Wayland 截图后端")?;
+    ensure!(
+        output.status.success() && !output.stdout.is_empty(),
+        "grim 截图失败：{}",
+        String::from_utf8_lossy(&output.stderr).trim()
+    );
+    let file = tempfile::Builder::new().suffix(".png").tempfile()?;
+    std::fs::write(file.path(), output.stdout)?;
+    Image::load(file.path())
+}
+
 const INTERFACE: &str = "org.kde.KWin.ScreenShot2";
 const OBJECT: &str = "/org/kde/KWin/ScreenShot2";
 const TIMEOUT: Duration = Duration::from_secs(5);
@@ -156,18 +187,18 @@ impl KWin {
     pub fn connect() -> Result<Self> {
         Ok(Self(Builder::session()?.method_timeout(TIMEOUT).build()?))
     }
-    pub fn grab(&self, target: Target<'_>) -> Result<Image> {
+    pub fn grab(
+        &self,
+        target: Target<'_>,
+        include_cursor: bool,
+        include_decoration: bool,
+    ) -> Result<Image> {
         let options = HashMap::from([
             ("native-resolution", Value::from(true)),
-            (
-                "include-decoration",
-                Value::from(crate::preferences::current().decoration),
-            ),
+            ("include-decoration", Value::from(include_decoration)),
             (
                 "include-cursor",
-                Value::from(
-                    !matches!(target, Target::Area(_)) && crate::preferences::current().cursor,
-                ),
+                Value::from(!matches!(target, Target::Area(_)) && include_cursor),
             ),
         ]);
         let (mut reader, writer) = UnixStream::pair()?;
@@ -202,65 +233,6 @@ impl KWin {
         let data = read.join().map_err(|_| anyhow::anyhow!("读取截图失败"))?;
         decode(&response?, data?)
     }
-}
-
-pub fn freeze(screens: &[Screen]) -> Result<Vec<Image>> {
-    if x11() {
-        return screens
-            .iter()
-            .map(|s| crate::x11::grab(s.bounds, s.scale))
-            .collect();
-    }
-    let result = KWin::connect().and_then(|kw| {
-        screens
-            .iter()
-            .map(|s| kw.grab(Target::Screen(&s.name)))
-            .collect()
-    });
-    result.or_else(|error| {
-        eprintln!("KWin: {error:#}");
-        let file = tempfile::Builder::new().suffix(".png").tempfile()?;
-        let path = file.path();
-        let mut cmd = Command::new("spectacle");
-        cmd.args(["-b", "-n", "-f", "-o"]).arg(path);
-        if !cmd.status().is_ok_and(|s| s.success()) {
-            bail!("无法截屏，请检查 KDE 截图权限或安装 Spectacle。{error}")
-        }
-        let desktop = Image::load(path)?;
-        if screens.len() == 1 {
-            return Ok(vec![desktop]);
-        }
-        let left = screens
-            .iter()
-            .map(|s| s.bounds.x)
-            .fold(f64::INFINITY, f64::min);
-        let top = screens
-            .iter()
-            .map(|s| s.bounds.y)
-            .fold(f64::INFINITY, f64::min);
-        let width = screens
-            .iter()
-            .map(|s| s.bounds.right() - left)
-            .fold(0., f64::max);
-        let height = screens
-            .iter()
-            .map(|s| s.bounds.bottom() - top)
-            .fold(0., f64::max);
-        let sx = desktop.w as f64 / width;
-        let sy = desktop.h as f64 / height;
-        screens
-            .iter()
-            .map(|s| {
-                let b = s.bounds;
-                desktop.crop(rect(
-                    ((b.x - left) * sx).round(),
-                    ((b.y - top) * sy).round(),
-                    (b.w * sx).round(),
-                    (b.h * sy).round(),
-                ))
-            })
-            .collect()
-    })
 }
 
 #[cfg(test)]

@@ -42,5 +42,7 @@ fn build_ui() -> Result<(), Box<dyn std::error::Error>> {
     ] {
         println!("cargo:rustc-link-lib=dylib:+verbatim={soname}");
     }
+    #[cfg(target_os = "linux")]
+    println!("cargo:rustc-link-arg=-Wl,--no-as-needed,-l:libwayland-client.so.0");
     Ok(())
 }

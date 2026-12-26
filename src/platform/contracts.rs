@@ -44,6 +44,23 @@ mod tests {
     }
 
     #[test]
+    fn pixel_buffer_crop_preserves_row_order() {
+        let frame = PixelBuffer::new(
+            3,
+            2,
+            vec![
+                1, 0, 0, 255, 2, 0, 0, 255, 3, 0, 0, 255, 4, 0, 0, 255, 5, 0, 0, 255, 6, 0, 0, 255,
+            ],
+        )
+        .unwrap();
+        let cropped = frame.crop(1, 0, 2, 2).unwrap();
+        assert_eq!(
+            cropped.rgba,
+            vec![2, 0, 0, 255, 3, 0, 0, 255, 5, 0, 0, 255, 6, 0, 0, 255]
+        );
+    }
+
+    #[test]
     fn capture_provider_contract_preserves_request_and_frame_invariants() {
         let provider = RecordingCapture {
             request: std::sync::Mutex::new(None),

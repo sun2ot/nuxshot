@@ -10,9 +10,9 @@ use std::{
     process::Command,
 };
 
-pub struct LegacyLinuxDesktop;
+pub struct LinuxDesktop;
 
-impl LegacyLinuxDesktop {
+impl LinuxDesktop {
     fn home() -> Result<PathBuf, PlatformError> {
         env::var_os("HOME")
             .map(PathBuf::from)
@@ -32,7 +32,7 @@ impl LegacyLinuxDesktop {
     }
 }
 
-impl DesktopServices for LegacyLinuxDesktop {
+impl DesktopServices for LinuxDesktop {
     fn paths(&self) -> Result<UserPaths, PlatformError> {
         let home = Self::home()?;
         let config_dir = env::var_os("XDG_CONFIG_HOME")
@@ -80,8 +80,7 @@ mod tests {
 
     #[test]
     fn xdg_fallback_is_absolute() {
-        let path =
-            LegacyLinuxDesktop::xdg_dir("__nuxshot_missing__", PathBuf::from("/tmp/Pictures"));
+        let path = LinuxDesktop::xdg_dir("__nuxshot_missing__", PathBuf::from("/tmp/Pictures"));
         assert!(path.is_absolute());
     }
 }

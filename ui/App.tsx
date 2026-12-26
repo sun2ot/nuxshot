@@ -16,6 +16,7 @@ type HostApi = {
 };
 type PlatformStatus = {
   session: string;
+  desktop?: string;
   capture: string;
   capture_backend?: string;
   shortcuts: string;
@@ -41,6 +42,9 @@ const platform: PlatformStatus = params.platform ?? {
   architecture: "provider host",
 };
 const windows = platform.session === "Windows";
+const kde = (platform.desktop ?? "")
+  .split(":" )
+  .some((name) => name.toUpperCase() === "KDE");
 const draft = signal(params.settings);
 const page = signal(0);
 const revision = signal(0);
@@ -372,7 +376,7 @@ function Shortcuts() {
           />
         </View>
       ))}
-      {windows ? null : (
+      {windows || !kde ? null : (
         <Button
           class={chip + " self-start mt-3 bg-[#f4f5fa]"}
           onPress={() => launch("kde")}

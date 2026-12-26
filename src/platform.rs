@@ -17,14 +17,14 @@ pub mod sdk;
 #[path = "platform/linux.rs"]
 mod linux;
 #[cfg(target_os = "linux")]
+#[path = "platform/linux_capture.rs"]
+pub mod linux_capture;
+#[cfg(target_os = "linux")]
 #[path = "platform/linux_clipboard.rs"]
 pub mod linux_clipboard;
 #[cfg(target_os = "linux")]
 #[path = "platform/linux_desktop.rs"]
 pub mod linux_desktop;
-#[cfg(target_os = "linux")]
-#[path = "platform/linux_legacy.rs"]
-pub mod linux_legacy;
 #[cfg(target_os = "linux")]
 #[path = "platform/linux_portal.rs"]
 pub mod linux_portal;

@@ -90,6 +90,77 @@ impl PortalCapture {
         })?;
         file_uri_to_path(&uri)
     }
+
+    fn displays_from_session() -> Result<Vec<DisplayInfo>, PlatformError> {
+        crate::capture::screens()
+            .map(|screens| {
+                screens
+                    .into_iter()
+                    .map(|screen| DisplayInfo {
+                        id: screen.name.clone(),
+                        name: screen.name.clone(),
+                        bounds: super::core::Rect {
+                            x: screen.bounds.x,
+                            y: screen.bounds.y,
+                            w: screen.bounds.w,
+                            h: screen.bounds.h,
+                        },
+                        scale: f64::from(screen.scale),
+                    })
+                    .collect()
+            })
+            .map_err(|error| PlatformError::Unavailable(error.to_string()))
+    }
+
+    fn crop_display(
+        frame: CapturedFrame,
+        display: &DisplayInfo,
+        displays: &[DisplayInfo],
+    ) -> Result<CapturedFrame, PlatformError> {
+        if displays.len() == 1 {
+            return Ok(frame);
+        }
+        let left = displays
+            .iter()
+            .map(|item| item.bounds.x)
+            .fold(f64::INFINITY, f64::min);
+        let top = displays
+            .iter()
+            .map(|item| item.bounds.y)
+            .fold(f64::INFINITY, f64::min);
+        let width = displays
+            .iter()
+            .map(|item| item.bounds.right() - left)
+            .fold(0., f64::max);
+        let height = displays
+            .iter()
+            .map(|item| item.bounds.bottom() - top)
+            .fold(0., f64::max);
+        if width <= 0. || height <= 0. {
+            return Err(PlatformError::InvalidData("显示器布局无效"));
+        }
+        let scale_x = frame.pixels.width as f64 / width;
+        let scale_y = frame.pixels.height as f64 / height;
+        let x = ((display.bounds.x - left) * scale_x).round().max(0.) as u32;
+        let y = ((display.bounds.y - top) * scale_y).round().max(0.) as u32;
+        let right = ((display.bounds.right() - left) * scale_x)
+            .round()
+            .min(frame.pixels.width as f64) as u32;
+        let bottom = ((display.bounds.bottom() - top) * scale_y)
+            .round()
+            .min(frame.pixels.height as f64) as u32;
+        Ok(CapturedFrame {
+            pixels: frame
+                .pixels
+                .crop(x, y, right.saturating_sub(x), bottom.saturating_sub(y))?,
+            origin: Point {
+                x: display.bounds.x,
+                y: display.bounds.y,
+            },
+            scale: display.scale,
+            source: "linux-portal/display".into(),
+        })
+    }
 }
 
 impl CaptureProvider for PortalCapture {
@@ -98,22 +169,34 @@ impl CaptureProvider for PortalCapture {
     }
 
     fn displays(&self) -> Result<Vec<DisplayInfo>, PlatformError> {
-        Err(PlatformError::Unsupported("portal display enumeration"))
+        Self::displays_from_session()
     }
 
     fn capture(&self, request: CaptureRequest) -> Result<CapturedFrame, PlatformError> {
-        // The Screenshot portal deliberately owns the selection UI. For
-        // region/window requests we ask for an interactive capture rather
-        // than pretending that a client can inspect compositor surfaces.
-        let interactive = !matches!(request.target, CaptureTarget::Desktop);
+        let target = request.target;
+        let interactive = match &target {
+            CaptureTarget::Desktop => false,
+            CaptureTarget::Window(_) => true,
+            CaptureTarget::Display(_) => false,
+            CaptureTarget::Area(_) => true,
+        };
         let path = self.screenshot(interactive, request.include_cursor)?;
         let image = super::image::load_png(&path)?;
-        Ok(CapturedFrame {
+        let frame = CapturedFrame {
             pixels: image,
             origin: Point::default(),
             scale: 1.,
             source: "linux-portal/screenshot".into(),
-        })
+        };
+        if let CaptureTarget::Display(id) = target {
+            let displays = Self::displays_from_session()?;
+            let display = displays
+                .iter()
+                .find(|display| display.id == id)
+                .ok_or_else(|| PlatformError::Unavailable(format!("显示器不存在: {id}")))?;
+            return Self::crop_display(frame, display, &displays);
+        }
+        Ok(frame)
     }
 }
 

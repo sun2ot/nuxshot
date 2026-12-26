@@ -7,12 +7,15 @@ logic.
 
 ## Why a boundary is needed
 
-The current binary is a good Linux prototype, but platform code is wired into
-nearly every layer:
+The original prototype wired platform code into nearly every layer. The current
+migration keeps the remaining native UI host while routing capture and system
+services through explicit providers:
 
-- `src/capture.rs` enumerates monitors through GDK, captures X11 root windows
-  directly, calls KWin's D-Bus screenshot API, and shells out to Spectacle.
-- `src/shortcuts.rs` only knows KDE's `KGlobalAccel` protocol.
+- `src/capture.rs` contains shared Linux monitor geometry plus isolated
+  compositor enhancement helpers; `src/platform/linux_capture.rs` owns the
+  X11 and Wayland capture provider routing.
+- `src/shortcuts.rs` owns the KDE `KGlobalAccel` fallback while
+  `src/platform/linux_shortcuts.rs` owns the portal GlobalShortcuts path.
 - `src/tray.rs`, `src/icons.rs`, `src/native.rs`, `src/settings.rs`, and
   `src/window.rs` depend on Linux GTK bindings and/or the Linux NSH runtime.
 - `build.rs` unconditionally links Linux shared libraries.
@@ -94,6 +97,12 @@ pub trait Notifier {
 `CapturedFrame` should contain pixels plus scale and origin metadata. It should
 not contain a `GdkMonitor`, an X11 ID, a `KWin` proxy, or a platform file URI.
 
+The host records backend capabilities separately from the provider ID:
+`INSTANT_FREEZE`, `WINDOW_GEOMETRY`, `CUSTOM_OVERLAY`, and
+`PERSISTENT_SESSION`. Routing facts include the sandbox markers, the session
+protocol, the Wayland Registry globals, and `MYSHOT_BACKEND`; desktop names are
+diagnostic labels only.
+
 The application should construct a `PlatformServices` value at startup. The
 same command and editor code can then run with a Linux, Windows, or macOS
 implementation:
@@ -115,30 +124,36 @@ pub struct PlatformServices {
 Linux is not one platform API. The backend should select capabilities at
 runtime and use the least privileged mechanism that works:
 
-1. **Wayland/freedesktop path (default)**
-   - Use `xdg-desktop-portal` for screenshot and screen/window selection.
-   - Use the portal global-shortcuts API when available.
-   - Keep all portal calls in one async adapter and translate responses into
+1. **Wayland protocol path (capability selected)**
+   - Detect `/.flatpak-info` and `SNAP` first; sandboxed processes require the
+     portal route.
+   - In a Wayland session, scan `wl_registry` for
+     `ext-image-copy-capture-manager-v1` and `zwlr-screencopy-manager-v1`.
+     When either is present, the compositor protocol route is primary and the
+     portal is a fallback for operations it cannot provide.
+   - Use `xdg-desktop-portal` Screenshot and GlobalShortcuts when the registry
+     has no capture manager or when the compositor route is unavailable.
+   - Keep all portal calls in one adapter and translate responses into
      `CapturedFrame` and `PlatformError`.
-2. **X11 path**
-   - Keep direct X11 capture and window placement in an isolated X11 adapter.
-   - Detect X11 once at startup; do not spread `if x11()` checks through the
-     editor or command dispatcher.
+2. **X11 protocol path**
+   - Keep root capture, EWMH active-window lookup and window placement in the
+     isolated X11 adapter.
+   - Detect X11 once in the host router. A Wayland session must never fall back
+     to XWayland for native Wayland content.
 3. **Desktop enhancements (optional)**
-   - KDE KWin/KGlobalAccel can remain an optional enhancement, not the required
-     path. GNOME, Cinnamon, XFCE, and other desktops must still work through
-     the portal/X11 adapters.
-   - Spectacle should be a last-resort compatibility helper, never the core
-     capture API.
+   - On Wayland, `grim`/wlroots screencopy is an enhancement for wlroots
+     compositors and KWin ScreenShot2 is an enhancement for KDE/Plasma.
+   - Neither enhancement is required by GNOME, niri or UKUI/银河麒麟; the
+     portal remains the common capability fallback.
 4. **Shell integration**
    - Put tray, notification, config-directory, and single-instance behavior
      behind their own traits. A missing tray implementation must not prevent
      capture mode from starting.
 
 This makes “Linux support” testable as a matrix of capabilities rather than a
-list of desktop names. The startup diagnostic should report the selected
-backend (for example `wayland + portal`, `x11`, or `kde enhancement`) and the
-capabilities that are unavailable.
+list of desktop names. The startup diagnostic reports the selected protocol
+backend and its enhancement fallback instead of claiming that a desktop name
+alone proves compatibility.
 
 ## Windows and macOS adapters
 
@@ -162,20 +177,16 @@ it distinguishes a working backend from a desktop-specific enhancement.
 
 | Environment | Capture path | Shortcuts and tray | Current boundary |
 | --- | --- | --- | --- |
-| KDE on X11 | X11 root capture, KWin window/area capture, Spectacle fallback | KGlobalAccel and StatusNotifierItem | Supported legacy path; KWin is optional for full-screen capture |
-| KDE on Wayland | KWin `ScreenShot2` for the editor, portal for host full/window actions | KGlobalAccel and StatusNotifierItem | Supported when KWin, portal and session services are available |
-| niri on Wayland | xdg-desktop-portal for host actions; no KWin provider | No niri-specific shortcut or tray provider | Full/window host actions can work with a portal; custom overlay, long capture and shortcuts need a follow-up backend |
-| 银河麒麟 X11 | X11 root capture and the KDE/Spectacle compatibility probes | KGlobalAccel only when its service is present; StatusNotifierItem when a host is present | The X11 capture path is usable, but there is no UKUI-specific integration |
-| 银河麒麟 Wayland | xdg-desktop-portal when the session bus provides it | Depends on the desktop services | Portal-backed host actions are available; editor parity is not guaranteed without a compositor provider |
+| KDE on X11 | Native X11 root/EWMH capture | KGlobalAccel and StatusNotifierItem | Protocol path is complete; KWin is not required |
+| KDE on Wayland | Registry-selected wlroots route; Portal fallback; KWin enhancement | Portal GlobalShortcuts, then KGlobalAccel | KWin remains an enhancement; no KDE API is required for the common route |
+| niri on Wayland | Registry-selected wlroots route; Portal fallback | Portal GlobalShortcuts when supplied by the session | No KWin dependency; continuous long capture still needs ScreenCast/PipeWire |
+| 银河麒麟 X11 | Native X11 root/EWMH capture | KGlobalAccel only when its service is present; StatusNotifierItem | No UKUI-specific capture dependency |
+| 银河麒麟 Wayland | Registry-selected Wayland route; Portal fallback; compositor enhancement when present | Depends on supplied desktop services | Protocol path is the common baseline; real-device validation remains required |
 
 The Windows port is isolated behind `cfg(windows)` and does not change the
-Linux capture, clipboard, shortcut, or tray modules. Linux regression risk is
-therefore in shared UI/data contracts rather than native capture code. The
-remaining Linux gap is architectural rather than a Windows regression:
-`linux_main::capture_ui` still enters the legacy overlay directly, while
-`CaptureService` is used by `full` and `window`. The next platform work should
-inject an interactive capture provider into that overlay instead of adding
-more desktop-name branches.
+Linux capture, clipboard, shortcut, or tray modules. Linux capture commands
+and the editor freeze now use `CaptureService`; the GTK windows remain only as
+the rendering/interaction host for the returned frames.
 
 ## Architecture health
 
@@ -183,17 +194,18 @@ The project is suitable for continued multi-platform development, with a
 healthy but incomplete boundary:
 
 - **Healthy**: data-only capture contracts, typed platform errors, capability
-  grants, provider selection, and target-specific dependencies are already in
-  place; the Windows control center and Linux host share the same settings UI.
-- **Needs consolidation**: Linux region capture, long capture, active-window
-  semantics, and display enumeration still bypass or exceed the provider
-  contract in the legacy modules.
-- **Desktop coverage debt**: niri and UKUI/银河麒麟 have no native shortcut,
-  tray, or compositor adapters; portal fallback is intentionally limited.
-- **Recommended direction**: finish the interactive capture seam, add portal
-  display/selection contract tests, then implement desktop adapters one at a
-  time. Do not move platform calls back into the editor or duplicate Windows
-  behavior in Linux modules.
+  grants, one session router, and protocol-specific providers are in place.
+- **Implemented**: sandbox detection, `MYSHOT_BACKEND` overrides, Wayland
+  Registry capability probing, `BackendCaps`, native X11 routing with EWMH
+  frame extents, per-output frame cropping with scale metadata, compositor
+  enhancement fallback, and portal-first global shortcut selection.
+- **Remaining by design**: in-process `ext-image-copy-capture-v1` and
+  `zwlr-screencopy` buffer bindings are Phase 2 work; the current protocol
+  route uses the `grim` protocol client bridge. ScreenCast+PipeWire streaming
+  remains Phase 3 for persistent window/region frames and long capture.
+- **Validation**: code-level compatibility is implemented, but real GNOME,
+  KDE, niri and UKUI/Kylin sessions are still required before claiming
+  hardware-level completion.
 
 ## UI and rendering
 
@@ -229,15 +241,14 @@ window can always read or place pixels.
 
 ## Incremental migration plan
 
-1. Introduce the platform traits and `PlatformServices`; wrap the existing
-   Linux code as the first backend with no behavior change.
-2. Move clipboard, notifications, paths, tray, and shortcuts behind traits.
-3. Add the freedesktop portal adapter and make it the Wayland default; keep
-   KWin/X11 as isolated optional backends.
-4. Add Windows and macOS adapters and target-specific packaging.
-5. Replace the direct GTK/NSH assumptions in the overlay/settings UI, or keep
-   them behind a UI adapter if a native frontend is preferred.
-6. Remove compatibility shell-outs once the corresponding adapter has parity.
+1. Keep the current host/provider contracts as the stable seam.
+2. Replace the `grim` bridge with direct wlroots
+   `ext-image-copy-capture-v1`/`wlr-screencopy` buffer bindings behind the
+   Wayland provider.
+3. Add ScreenCast Portal + PipeWire for continuous window/region frames and
+   long capture without repeated still-image requests.
+4. Move Wayland clipboard ownership into a host-owned lifetime service.
+5. Validate GNOME, KDE, niri, Xfce and UKUI/Kylin in a real-session matrix.
 
 This sequence keeps each PR reviewable and leaves a working Linux build after
 every step. A single “port everything” PR would be much harder to review and

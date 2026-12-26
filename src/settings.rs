@@ -14,12 +14,13 @@ use std::{process::Command, time::Duration};
 
 use crate::frontend::{UI, controls, parameters};
 
-fn connect() -> Result<zbus::blocking::Connection> {
+fn connect() -> Result<crate::platform::linux_shortcuts::LinuxShortcuts> {
     let connection = zbus::blocking::connection::Builder::session()?
         .method_timeout(Duration::from_secs(3))
         .build()?;
-    shortcuts::start_listener(connection.clone(), |action| tray::launch(action.command()))?;
-    Ok(connection)
+    Ok(crate::platform::linux_shortcuts::LinuxShortcuts::new(
+        connection,
+    ))
 }
 
 fn start_worker(host: &HostChannel, initial: Settings) {
@@ -28,29 +29,35 @@ fn start_worker(host: &HostChannel, initial: Settings) {
         let _ = sender.send(call);
     });
     let host = host.clone();
-    // Serialize writes and keep the registering connection alive for KDE.
     std::thread::spawn(move || {
-        let mut connection = None;
+        let mut provider = None;
+        let mut listener = None;
         let mut apply = |settings: &Settings| -> Result<()> {
-            if connection.is_none() {
-                connection = Some(connect()?);
+            if provider.is_none() {
+                provider = Some(connect()?);
             }
-            let Some(connection) = connection.as_ref() else {
-                return Err(anyhow::anyhow!("快捷键 D-Bus 连接未建立"));
+            let Some(provider) = provider.as_ref() else {
+                return Err(anyhow::anyhow!("快捷键 provider 未建立"));
             };
-            let provider =
-                crate::platform::linux_shortcuts::KdeGlobalShortcuts::new(connection.clone());
             let bindings = shortcuts::bindings(settings)?;
             use crate::platform::sdk::ShortcutProvider;
             provider
                 .register(&bindings)
-                .map_err(|error| anyhow::anyhow!(error.to_string()))
+                .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+            if listener.is_none() {
+                listener = Some(
+                    provider
+                        .start_listener(|action| tray::launch(action.command()))
+                        .map_err(|error| anyhow::anyhow!(error.to_string()))?,
+                );
+            }
+            Ok(())
         };
         let mut report = |settings: &Settings| match apply(settings) {
             Ok(()) => String::new(),
             Err(error) => {
                 eprintln!("NuxShot: {error:#}");
-                format!("KDE 快捷键：{error}")
+                format!("全局快捷键：{error}")
             }
         };
 
