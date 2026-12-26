@@ -447,7 +447,7 @@ impl Window {
         };
         popover.popdown();
         popover.unparent();
-        action.flatten()
+        action
     }
     pub fn present(&self) {
         unsafe {
