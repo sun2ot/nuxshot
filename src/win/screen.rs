@@ -4,7 +4,7 @@ use crate::{
 };
 use std::ptr::{copy_nonoverlapping, null_mut};
 use windows_sys::Win32::{
-    Foundation::{GlobalFree, POINT, RECT},
+    Foundation::{GlobalFree, HWND, POINT, RECT},
     Graphics::{
         Dwm::{DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute},
         Gdi::*,
@@ -25,8 +25,18 @@ pub fn desktop() -> Rect {
 }
 
 pub fn active(decoration: bool) -> Result<Rect, PlatformError> {
+    let window = unsafe { GetForegroundWindow() };
+    if window.is_null() {
+        return Err(PlatformError::Unavailable("没有活动窗口".into()));
+    }
+    active_handle(window, decoration)
+}
+
+/// Resolve the bounds of a specific top-level window. Tray commands pass the
+/// HWND that was active before the tray menu opened, since opening that menu
+/// temporarily makes the hidden tray owner the foreground window.
+pub fn active_handle(window: HWND, decoration: bool) -> Result<Rect, PlatformError> {
     unsafe {
-        let window = GetForegroundWindow();
         let mut bounds = RECT::default();
         if window.is_null() {
             return Err(PlatformError::Unavailable("没有活动窗口".into()));
@@ -52,11 +62,16 @@ pub fn active(decoration: bool) -> Result<Rect, PlatformError> {
         let screen = desktop();
         let left = (bounds.left as f64).max(screen.x);
         let top = (bounds.top as f64).max(screen.y);
+        let width = (bounds.right as f64).min(screen.x + screen.w) - left;
+        let height = (bounds.bottom as f64).min(screen.y + screen.h) - top;
+        if width <= 0. || height <= 0. {
+            return Err(PlatformError::InvalidData("活动窗口尺寸无效"));
+        }
         Ok(Rect {
             x: left,
             y: top,
-            w: (bounds.right as f64).min(screen.x + screen.w) - left,
-            h: (bounds.bottom as f64).min(screen.y + screen.h) - top,
+            w: width,
+            h: height,
         })
     }
 }

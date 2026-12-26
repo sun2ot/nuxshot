@@ -267,7 +267,7 @@ impl TrayProvider for WindowsTray {
     }
 }
 
-fn menu(window: HWND) -> Option<&'static str> {
+fn menu(window: HWND) -> Option<(&'static str, Option<usize>)> {
     unsafe {
         let menu = CreatePopupMenu();
         for (index, (_, label)) in ACTIONS.iter().enumerate() {
@@ -275,6 +275,7 @@ fn menu(window: HWND) -> Option<&'static str> {
         }
         let mut cursor = POINT::default();
         GetCursorPos(&mut cursor);
+        let previous = GetForegroundWindow();
         SetForegroundWindow(window);
         let id = TrackPopupMenu(
             menu,
@@ -285,11 +286,19 @@ fn menu(window: HWND) -> Option<&'static str> {
             window,
             null(),
         );
+        // Keep the application that was active before the tray menu in the
+        // foreground. The `window` command starts a child process after this
+        // function returns, and that process uses the foreground window as its
+        // capture target.
+        if !previous.is_null() && previous != window {
+            SetForegroundWindow(previous);
+        }
         DestroyMenu(menu);
         PostMessageW(window, WM_NULL, 0, 0);
-        ACTIONS
-            .get((id as usize).wrapping_sub(1))
-            .map(|entry| entry.0)
+        ACTIONS.get((id as usize).wrapping_sub(1)).map(|entry| {
+            let handle = (entry.0 == "window" && !previous.is_null()).then_some(previous as usize);
+            (entry.0, handle)
+        })
     }
 }
 
@@ -400,7 +409,7 @@ fn directory() -> Result<Value> {
     })
 }
 
-fn launch(window: HWND, command: &str, call: Option<HostCall>) {
+fn launch(window: HWND, command: &str, call: Option<HostCall>, capture_window: Option<usize>) {
     let capture = matches!(command, "capture" | "delay" | "window" | "full");
     let restore = capture && unsafe { IsWindowVisible(window) != 0 };
     if restore {
@@ -414,9 +423,12 @@ fn launch(window: HWND, command: &str, call: Option<HostCall>) {
     let action = command.to_owned();
     std::thread::spawn(move || {
         let result = (|| -> Result<()> {
-            let mut child = Command::new(std::env::current_exe()?)
-                .arg(&action)
-                .spawn()?;
+            let mut process = Command::new(std::env::current_exe()?);
+            process.arg(&action);
+            if let Some(handle) = capture_window {
+                process.env("NUXSHOT_CAPTURE_HWND", handle.to_string());
+            }
+            let mut child = process.spawn()?;
             if capture {
                 ensure!(child.wait()?.success(), "操作失败");
             }
@@ -524,7 +536,7 @@ pub fn run(services: &PlatformServices, background: bool) -> Result<()> {
                             command.as_str(),
                             "capture" | "full" | "window" | "delay" | "pin" | "pictures"
                         ) {
-                            launch(window, &command, Some(call));
+                            launch(window, &command, Some(call), None);
                         } else {
                             call.reject("未知操作");
                         }
@@ -537,18 +549,18 @@ pub fn run(services: &PlatformServices, background: bool) -> Result<()> {
                 }
                 None
             }
-            PRESENT => Some("open"),
+            PRESENT => Some(("open", None)),
             TRAY | TRAY_FORWARD => {
                 match tray_action(message.lParam as u32, settings.preferences.tray_capture) {
-                    Some(TrayAction::Capture) => Some("capture"),
-                    Some(TrayAction::Open) => Some("open"),
+                    Some(TrayAction::Capture) => Some(("capture", None)),
+                    Some(TrayAction::Open) => Some(("open", None)),
                     Some(TrayAction::Menu) => menu(message.hwnd),
                     None => None,
                 }
             }
             WM_HOTKEY if message.hwnd.is_null() => ShortcutAction::ALL
                 .get(message.wParam.wrapping_sub(FIRST as usize))
-                .map(|action| action.command()),
+                .map(|action| (action.command(), None)),
             _ => {
                 unsafe {
                     TranslateMessage(&message);
@@ -558,9 +570,9 @@ pub fn run(services: &PlatformServices, background: bool) -> Result<()> {
             }
         };
         match action {
-            Some("open") => restore(window),
-            Some("quit") => break,
-            Some(command) => launch(window, command, None),
+            Some(("open", _)) => restore(window),
+            Some(("quit", _)) => break,
+            Some((command, target)) => launch(window, command, None, target),
             None => (),
         }
     }

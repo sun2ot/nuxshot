@@ -146,7 +146,20 @@ impl CaptureProvider for WindowsCapture {
     fn capture(&self, request: CaptureRequest) -> Result<CapturedFrame, PlatformError> {
         let area = match &request.target {
             CaptureTarget::Desktop => crate::win::screen::desktop(),
-            CaptureTarget::Window(_) => crate::win::screen::active(request.include_decoration)?,
+            CaptureTarget::Window(_) => {
+                // A tray context menu temporarily owns the foreground HWND.
+                // The tray launcher forwards the original handle through the
+                // child process environment so this request cannot capture
+                // the zero-sized hidden tray owner.
+                let handle = env::var("NUXSHOT_CAPTURE_HWND")
+                    .ok()
+                    .and_then(|value| value.parse::<usize>().ok())
+                    .map(|value| value as _);
+                handle.map_or_else(
+                    || crate::win::screen::active(request.include_decoration),
+                    |window| crate::win::screen::active_handle(window, request.include_decoration),
+                )?
+            }
             CaptureTarget::Display(id) => {
                 self.displays()?
                     .into_iter()
