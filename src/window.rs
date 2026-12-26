@@ -7,12 +7,14 @@ use crate::{
     panel, x11,
 };
 use anyhow::Result;
-use nsh_platform_linux::gtk4::{self as gtk, glib::translate::from_glib_borrow};
+use nsh_platform_linux::gtk4::{self as gtk, glib::translate::from_glib_borrow, prelude::*};
 use std::{
     cell::{Cell, RefCell},
     collections::VecDeque,
     ffi::{CStr, c_char},
+    process::Command,
     ptr::null_mut,
+    sync::mpsc,
 };
 
 unsafe extern "C" {
@@ -30,6 +32,7 @@ unsafe extern "C" {
     fn gtk_widget_set_visible(w: Raw, show: i32);
     fn gtk_widget_set_opacity(w: Raw, opacity: f64);
     fn gtk_widget_set_focusable(w: Raw, on: i32);
+    fn gtk_widget_set_can_target(w: Raw, on: i32);
     fn gtk_widget_grab_focus(w: Raw) -> i32;
     fn gtk_widget_queue_draw(w: Raw);
     fn gtk_widget_set_cursor_from_name(w: Raw, s: *const c_char);
@@ -37,6 +40,7 @@ unsafe extern "C" {
     fn gtk_widget_set_margin_top(w: Raw, y: i32);
     fn gtk_widget_set_halign(w: Raw, align: i32);
     fn gtk_widget_set_valign(w: Raw, align: i32);
+    fn gtk_widget_set_size_request(w: Raw, width: i32, height: i32);
     fn gtk_drawing_area_new() -> Raw;
     fn gtk_drawing_area_set_draw_func(
         w: Raw,
@@ -106,8 +110,10 @@ struct State {
     editor: RefCell<Editor>,
     queue: RefCell<VecDeque<Event>>,
     active: Cell<bool>,
+    pointer: Cell<Point>,
     role: Role,
     typing: Cell<Option<Point>>,
+    selection: Option<Rect>,
 }
 impl State {
     fn emit(&self, event: Event) {
@@ -127,6 +133,13 @@ extern "C" fn draw(_: Raw, cr: Raw, w: i32, h: i32, data: Raw) {
         c.color(0x162734, 0.75);
         c.rounded(rect(0.5, 0.5, w as f64 - 1., h as f64 - 1.), 0.);
         c.stroke(1.);
+    } else if s.role == Role::Progress {
+        c.block(rect(0., 0., w as f64, h as f64), 0., 0x06101e, 0.44);
+        if let Some(selection) = s.selection {
+            c.color(0x51eed1, 1.);
+            c.rounded(selection.inset(-0.7), 0.);
+            c.stroke(1.4);
+        }
     } else if s.role == Role::Capture {
         c.scale(w as f64 / e.bounds.w, h as f64 / e.bounds.h);
         panel::paint(&c, &e, s.active.get());
@@ -137,7 +150,10 @@ extern "C" fn press(g: Raw, n: i32, x: f64, y: f64, data: Raw) {
     let s = unsafe { state(data) };
     match unsafe { gtk_gesture_single_get_current_button(g) } {
         1 => s.emit(Event::Press(pt(x, y), n == 2)),
-        3 => s.emit(Event::Right),
+        3 => {
+            s.pointer.set(pt(x, y));
+            s.emit(Event::Right)
+        }
         _ => (),
     }
 }
@@ -182,9 +198,19 @@ pub enum Role {
     Pin,
     Progress,
 }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PinAction {
+    Edit,
+    Copy,
+    Save,
+    Ocr,
+    Qr,
+    Close,
+}
 pub struct Window {
     toolbar: Option<crate::native::Toolbar>,
     _background: Option<crate::native::Background>,
+    preview: Option<Raw>,
     win: Raw,
     area: Raw,
     entry: Raw,
@@ -198,25 +224,34 @@ impl Drop for Window {
 }
 impl Window {
     pub fn new(screen: &Screen, image: Image, role: Role) -> Self {
-        Self::build(screen, image, role, None)
+        Self::build(screen, image, role, None, None)
     }
-    pub fn preview(screen: &Screen, widget: Raw) -> Result<Self> {
+    pub fn preview(screen: &Screen, widget: Raw, selection: Rect) -> Result<Self> {
         Ok(Self::build(
             screen,
             Image::new(1, 1)?,
             Role::Progress,
             Some(widget),
+            Some(selection),
         ))
     }
-    fn build(screen: &Screen, image: Image, role: Role, preview: Option<Raw>) -> Self {
+    fn build(
+        screen: &Screen,
+        image: Image,
+        role: Role,
+        preview: Option<Raw>,
+        selection: Option<Rect>,
+    ) -> Self {
         let pin = role != Role::Capture;
         let editor = Editor::new(image, screen.bounds.w, screen.bounds.h);
         let mut state = Box::new(State {
             editor: RefCell::new(editor),
             queue: RefCell::new(VecDeque::new()),
             active: Cell::new(false),
+            pointer: Cell::new(pt(0., 0.)),
             role,
             typing: Cell::new(None),
+            selection,
         });
         let data = std::ptr::from_mut(state.as_mut()).cast();
         unsafe {
@@ -242,9 +277,13 @@ impl Window {
                     },
                 );
                 for edge in 0..4 {
-                    gtk_layer_set_anchor(win, edge, (!pin || edge == 0 || edge == 2) as i32)
+                    gtk_layer_set_anchor(
+                        win,
+                        edge,
+                        (role != Role::Pin || edge == 0 || edge == 2) as i32,
+                    )
                 }
-            } else if !pin {
+            } else if !pin || role == Role::Progress {
                 gtk_window_fullscreen_on_monitor(win, screen.monitor)
             }
             let area = gtk_drawing_area_new();
@@ -257,7 +296,23 @@ impl Window {
             let overlay = gtk_overlay_new();
             let background = (role != Role::Progress)
                 .then(|| crate::native::Background::new(&state.editor.borrow().image));
-            if let Some(widget) = preview.or_else(|| background.as_ref().map(|host| host.widget()))
+            if role == Role::Progress {
+                if let Some(widget) = preview {
+                    gtk_widget_set_halign(widget, 1);
+                    gtk_widget_set_valign(widget, 1);
+                    // The preview is informational. Let the full-screen
+                    // drawing area receive clicks anywhere, including over
+                    // the preview card.
+                    gtk_widget_set_can_target(widget, 0);
+                }
+            }
+            if role == Role::Progress {
+                gtk_overlay_set_child(overlay, area);
+                if let Some(widget) = preview {
+                    gtk_overlay_add_overlay(overlay, widget);
+                }
+            } else if let Some(widget) =
+                preview.or_else(|| background.as_ref().map(|host| host.widget()))
             {
                 gtk_overlay_set_child(overlay, widget);
                 gtk_overlay_add_overlay(overlay, area);
@@ -308,6 +363,7 @@ impl Window {
             Self {
                 toolbar,
                 _background: background,
+                preview,
                 win,
                 area,
                 entry,
@@ -330,6 +386,53 @@ impl Window {
             }
         }
         self.state.queue.borrow_mut().pop_front()
+    }
+
+    fn pin_menu(&self) -> Option<PinAction> {
+        let (sender, receiver) = mpsc::channel::<Option<PinAction>>();
+        let menu = gtk::Box::new(gtk::Orientation::Vertical, 0);
+        for (label, action) in [
+            ("编辑截图", PinAction::Edit),
+            ("复制到剪贴板", PinAction::Copy),
+            ("保存图片", PinAction::Save),
+            ("识别文字（OCR）", PinAction::Ocr),
+            ("识别二维码", PinAction::Qr),
+            ("关闭贴图", PinAction::Close),
+        ] {
+            let button = gtk::Button::with_label(label);
+            let sender = sender.clone();
+            button.connect_clicked(move |_| {
+                let _ = sender.send(Some(action));
+            });
+            menu.append(&button);
+        }
+        let popover = gtk::Popover::builder()
+            .has_arrow(false)
+            .child(&menu)
+            .build();
+        let sender = sender.clone();
+        popover.connect_closed(move |_| {
+            let _ = sender.send(None);
+        });
+        let area = unsafe { from_glib_borrow::<_, gtk::Widget>(self.area.cast()) };
+        popover.set_parent(&*area);
+        let pointer = self.state.pointer.get();
+        popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
+            pointer.x.round() as i32,
+            pointer.y.round() as i32,
+            1,
+            1,
+        )));
+        popover.popup();
+        let action = loop {
+            if let Ok(action) = receiver.try_recv() {
+                break action;
+            }
+            step(true);
+        };
+        popover.popdown();
+        popover.unparent();
+        action.flatten()
     }
     pub fn present(&self) {
         unsafe {
@@ -382,8 +485,16 @@ impl Window {
     }
     pub fn place(&self, s: &Screen, p: Point, w: i32, h: i32, first: bool) {
         unsafe {
-            gtk_window_set_default_size(self.win, w, h);
-            if self.layer {
+            if self.state.role == Role::Progress {
+                if let Some(widget) = self.preview {
+                    gtk_widget_set_margin_start(widget, p.x as i32);
+                    gtk_widget_set_margin_top(widget, p.y as i32);
+                    gtk_widget_set_size_request(widget, w, h);
+                }
+            } else {
+                gtk_window_set_default_size(self.win, w, h);
+            }
+            if self.layer && self.state.role != Role::Progress {
                 gtk_layer_set_margin(self.win, 0, p.x as i32);
                 gtk_layer_set_margin(self.win, 2, p.y as i32);
             }
@@ -392,7 +503,7 @@ impl Window {
             } else if first {
                 self.present()
             }
-            if capture::x11() {
+            if capture::x11() && self.state.role != Role::Progress {
                 x11::place(
                     self.win,
                     (s.bounds.x + p.x) as i32 * s.scale,
@@ -400,6 +511,38 @@ impl Window {
                     first,
                 );
             }
+        }
+    }
+
+    fn run_pin_action(&self, action: PinAction) -> Result<bool> {
+        let editor = self.edit();
+        match action {
+            PinAction::Edit => {
+                let path = crate::output::save(&editor.image)?;
+                Command::new(std::env::current_exe()?)
+                    .args(["edit", path.to_string_lossy().as_ref()])
+                    .spawn()?;
+                Ok(false)
+            }
+            PinAction::Copy => {
+                crate::output::copy(&editor.image)?;
+                Ok(false)
+            }
+            PinAction::Save => {
+                crate::output::save(&editor.image)?;
+                Ok(false)
+            }
+            PinAction::Ocr | PinAction::Qr => {
+                let value = if action == PinAction::Qr {
+                    crate::output::qr(&editor.image)?
+                } else {
+                    crate::output::ocr(&editor.image)?
+                };
+                crate::output::text(&value)?;
+                crate::output::success(&format!("已复制 {} 个字符", value.chars().count()));
+                Ok(false)
+            }
+            PinAction::Close => Ok(true),
         }
     }
     pub fn pin(&self, s: &Screen, mut origin: Point, scale: f64) -> Result<()> {
@@ -427,10 +570,16 @@ impl Window {
                     continue;
                 };
                 match event {
-                    Event::Press(_, true)
-                    | Event::Right
-                    | Event::Close
-                    | Event::Key(0xff1b, _, _) => return Ok(()),
+                    Event::Press(_, true) | Event::Close | Event::Key(0xff1b, _, _) => {
+                        return Ok(());
+                    }
+                    Event::Right => {
+                        if let Some(action) = self.pin_menu()
+                            && self.run_pin_action(action)?
+                        {
+                            return Ok(());
+                        }
+                    }
                     Event::Press(p, _) => drag = Some(p),
                     Event::Release(_) => drag = None,
                     Event::Motion(p) => {

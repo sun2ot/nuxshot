@@ -1,7 +1,7 @@
 use crate::graphics::*;
 #[cfg(target_os = "linux")]
 use crate::{
-    capture::{self, Screen},
+    capture::Screen,
     platform,
     window::{self, Event, Window},
 };
@@ -233,19 +233,14 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
     use nsh_platform_linux::gtk4::glib::object::ObjectType;
     let prefs = crate::preferences::current();
     let mut bounds = preview_bounds(s.bounds, r);
-    let monitors = capture::screens()?;
-    let other = monitors
-        .iter()
-        .find(|monitor| monitor.monitor != s.monitor && monitor.name != s.name);
-    let display = if overlaps(bounds, r)
-        && let Some(other) = other
-    {
-        bounds = preview_bounds(other.bounds, rect(0., 0., 0., 0.));
-        other
-    } else {
-        s
-    };
-    let hide_during_grab = std::ptr::eq(display, s) && overlaps(bounds, r);
+    // Keep the overlay on the captured monitor so the dimmed context and
+    // selection frame remain visible while scrolling. Full-screen input is
+    // handled by the overlay regardless of where the preview card is placed.
+    let display = s;
+    // The overlay now covers the entire monitor, so it must be hidden for
+    // every sampling pass rather than only when the preview card overlaps
+    // the selected area.
+    let hide_during_grab = true;
     let view = crate::native::app_view();
     let host = view.host();
     let frame = strip.frame(bounds, prefs.scroll_pause)?;
@@ -257,7 +252,7 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
         env!("OUT_DIR"),
         "/Preview.js"
     ))));
-    let win = Window::preview(display, view.widget().as_ptr().cast())?;
+    let win = Window::preview(display, view.widget().as_ptr().cast(), r)?;
     let show = || {
         win.place(
             display,

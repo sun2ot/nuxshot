@@ -1,4 +1,4 @@
-use super::{copy, save, screen};
+use super::{copy, recognize, save, screen, success};
 use crate::{
     editor::{Action, Editor},
     graphics::{Image, Point, Rect, pt, rect},
@@ -27,6 +27,54 @@ impl Drop for Popup {
         unsafe {
             DestroyWindow(self.0);
         }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PinAction {
+    Edit,
+    Copy,
+    Save,
+    Ocr,
+    Qr,
+    Close,
+}
+
+fn pin_menu(window: HWND) -> Option<PinAction> {
+    const FIRST: usize = 1;
+    let menu = unsafe { CreatePopupMenu() };
+    if menu.is_null() {
+        return None;
+    }
+    let items = [
+        ("编辑截图", PinAction::Edit),
+        ("复制到剪贴板", PinAction::Copy),
+        ("保存图片", PinAction::Save),
+        ("识别文字（OCR）", PinAction::Ocr),
+        ("识别二维码", PinAction::Qr),
+        ("关闭贴图", PinAction::Close),
+    ];
+    unsafe {
+        for (index, (label, _)) in items.iter().enumerate() {
+            AppendMenuW(menu, MF_STRING, FIRST + index, super::wide(label).as_ptr());
+        }
+        let mut cursor = POINT::default();
+        GetCursorPos(&mut cursor);
+        SetForegroundWindow(window);
+        let id = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_RIGHTBUTTON,
+            cursor.x,
+            cursor.y,
+            0,
+            window,
+            null(),
+        );
+        PostMessageW(window, WM_NULL, 0, 0);
+        DestroyMenu(menu);
+        items
+            .get((id as usize).wrapping_sub(FIRST))
+            .map(|(_, action)| *action)
     }
 }
 
@@ -300,6 +348,57 @@ pub fn edit(image: Image, origin: Point, loaded: bool) -> Result<Option<(Action,
     Ok(None)
 }
 
+fn pin_editor(services: &PlatformServices, image: &Image) -> Result<()> {
+    let source = Image::from_data(image.w, image.h, image.pixels().to_vec())?;
+    let Some((action, editor)) = edit(source, pt(0., 0.), true)? else {
+        return Ok(());
+    };
+    let selection = editor.selection.unwrap_or(editor.bounds);
+    let image = editor.export()?;
+    match action {
+        Action::Copy => copy(services, &image),
+        Action::Save => save(services, &image),
+        Action::Ocr | Action::Qr => {
+            let value = recognize(&image, action == Action::Qr)?;
+            services.write_clipboard_text(&value)?;
+            success(
+                services,
+                &format!("已复制 {} 个字符", value.chars().count()),
+            );
+            Ok(())
+        }
+        Action::Pin => pin(services, &image, pt(selection.x, selection.y)),
+        _ => Ok(()),
+    }
+}
+
+fn run_pin_action(services: &PlatformServices, image: &Image, action: PinAction) -> Result<bool> {
+    match action {
+        PinAction::Edit => {
+            pin_editor(services, image)?;
+            Ok(false)
+        }
+        PinAction::Copy => {
+            copy(services, image)?;
+            Ok(false)
+        }
+        PinAction::Save => {
+            save(services, image)?;
+            Ok(false)
+        }
+        PinAction::Ocr | PinAction::Qr => {
+            let value = recognize(image, action == PinAction::Qr)?;
+            services.write_clipboard_text(&value)?;
+            success(
+                services,
+                &format!("已复制 {} 个字符", value.chars().count()),
+            );
+            Ok(false)
+        }
+        PinAction::Close => Ok(true),
+    }
+}
+
 pub fn pin(services: &PlatformServices, image: &Image, mut origin: Point) -> Result<()> {
     let desktop = screen::desktop();
     let prefs = preferences::current();
@@ -345,7 +444,14 @@ pub fn pin(services: &PlatformServices, image: &Image, mut origin: Point) -> Res
             };
             match message.message {
                 WM_PAINT if message.hwnd == window.0 => window.paint(image),
-                WM_APP | WM_RBUTTONDOWN | WM_LBUTTONDBLCLK => return Ok(()),
+                WM_APP | WM_LBUTTONDBLCLK => return Ok(()),
+                WM_RBUTTONDOWN => {
+                    if let Some(action) = pin_menu(window.0)
+                        && run_pin_action(services, image, action)?
+                    {
+                        return Ok(());
+                    }
+                }
                 WM_KEYDOWN if message.wParam == VK_ESCAPE as usize => return Ok(()),
                 WM_KEYDOWN if down(VK_CONTROL) && message.wParam == 0x43 => copy(services, image)?,
                 WM_KEYDOWN if down(VK_CONTROL) && message.wParam == 0x53 => save(services, image)?,
@@ -428,6 +534,41 @@ fn preview(strip: &scroll::Strip, area: Rect, bounds: Rect) -> Result<Image> {
     Ok(image)
 }
 
+fn scroll_frame(
+    background: &Image,
+    preview: &Image,
+    desktop: Rect,
+    preview_bounds: Rect,
+    selection: Rect,
+) -> Result<Image> {
+    let mut frame = Image::from_bytes(background.w, background.h, background.pixels())?;
+    {
+        let frame_bounds = frame.bounds();
+        let canvas = frame.canvas();
+        canvas.block(frame_bounds, 0., 0x06101e, 0.44);
+        canvas.image(
+            preview,
+            preview_bounds.x - desktop.x,
+            preview_bounds.y - desktop.y,
+            1.,
+            1.,
+        );
+        canvas.color(0x51eed1, 1.);
+        canvas.rounded(
+            rect(
+                selection.x - desktop.x,
+                selection.y - desktop.y,
+                selection.w,
+                selection.h,
+            )
+            .inset(-0.7),
+            0.,
+        );
+        canvas.stroke(1.4);
+    }
+    Ok(frame)
+}
+
 pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
     ensure!(
         selection.w >= 90. && selection.h >= 120.,
@@ -440,21 +581,44 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
         h: selection.h,
     };
     let desktop = screen::desktop();
-    let bounds = scroll::preview_bounds(rect(0., 0., desktop.w, desktop.h), selection);
-    let window = Popup::new(
-        "NuxShot · 滚动长截图",
-        rect(origin.x + bounds.x, origin.y + bounds.y, bounds.w, bounds.h),
-        WS_EX_NOACTIVATE,
-    )?;
+    let selected = rect(
+        origin.x + selection.x,
+        origin.y + selection.y,
+        selection.w,
+        selection.h,
+    );
+    let relative_selection = rect(
+        selected.x - desktop.x,
+        selected.y - desktop.y,
+        selected.w,
+        selected.h,
+    );
+    let preview_bounds =
+        scroll::preview_bounds(rect(0., 0., desktop.w, desktop.h), relative_selection);
+    let bounds = rect(
+        desktop.x + preview_bounds.x,
+        desktop.y + preview_bounds.y,
+        preview_bounds.w,
+        preview_bounds.h,
+    );
+    let background = screen::grab(desktop, false)?;
+    let desktop_graphics = rect(desktop.x, desktop.y, desktop.w, desktop.h);
+    let window = Popup::new("NuxShot · 滚动长截图", desktop_graphics, WS_EX_NOACTIVATE)?;
     let prefs = preferences::current();
-    let hide = scroll::overlaps(bounds, selection)
+    let hide = scroll::overlaps(bounds, selected)
         && unsafe { SetWindowDisplayAffinity(window.0, WDA_EXCLUDEFROMCAPTURE) == 0 };
     unsafe {
         DwmFlush();
     }
     let mut strip = scroll::Strip::new(screen::grab(area, false)?);
     let first = strip.height();
-    let mut frame = preview(&strip, selection, bounds)?;
+    let mut frame = scroll_frame(
+        &background,
+        &preview(&strip, selected, bounds)?,
+        desktop_graphics,
+        bounds,
+        selected,
+    )?;
     window.show(false);
     let mut changed = Instant::now();
     ensure!(
@@ -490,7 +654,13 @@ pub fn scroll_capture(origin: Point, selection: Rect) -> Result<Option<Image>> {
                 }
                 if strip.push(next)? {
                     changed = Instant::now();
-                    frame = preview(&strip, selection, bounds)?;
+                    frame = scroll_frame(
+                        &background,
+                        &preview(&strip, selected, bounds)?,
+                        desktop_graphics,
+                        bounds,
+                        selected,
+                    )?;
                     window.redraw();
                 }
             }
