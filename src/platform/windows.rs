@@ -5,47 +5,130 @@ use super::{
         CaptureRequest, CaptureTarget, CapturedFrame, DisplayInfo, PixelBuffer, PlatformError,
         Rect, ShortcutBinding, UserPaths,
     },
+    host::PlatformServices,
     sdk::{CaptureProvider, ClipboardProvider, DesktopServices, ShortcutProvider, TrayProvider},
 };
 use serde_json::Value;
 use std::{
     env,
+    os::windows::process::CommandExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::Mutex,
 };
-use tempfile::NamedTempFile;
+use tempfile::TempDir;
+
+const DPI_AWARE: &str = r#"
+Add-Type 'using System.Runtime.InteropServices; public static class NuxDpi {
+    [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(System.IntPtr context);
+}'
+[void][NuxDpi]::SetProcessDpiAwarenessContext([IntPtr](-4))
+"#;
+
+#[derive(serde::Deserialize)]
+struct Selection {
+    left: u32,
+    top: u32,
+    width: u32,
+    height: u32,
+    path: Option<PathBuf>,
+}
+
+pub fn show_error(error: &PlatformError) {
+    let _ = powershell(
+        "Add-Type -AssemblyName System.Windows.Forms; [Windows.Forms.MessageBox]::Show($env:NUXSHOT_ERROR,'NuxShot')",
+    )
+    .env("NUXSHOT_ERROR", error.to_string())
+    .status();
+}
+
+pub fn run(
+    services: &PlatformServices,
+    command: &str,
+    destination: Option<&Path>,
+) -> Result<(), PlatformError> {
+    let target = match command {
+        "capture" | "full" => CaptureTarget::Desktop,
+        "window" => CaptureTarget::Window("active".into()),
+        _ => {
+            return Err(PlatformError::InvalidData(
+                "expected capture, full or window",
+            ));
+        }
+    };
+    let mut pixels = services
+        .capture
+        .capture(CaptureRequest {
+            target,
+            include_cursor: false,
+            include_decoration: true,
+        })?
+        .pixels;
+    let mut output = destination.map(Path::to_owned);
+    if command == "capture" {
+        let directory = png_directory()?;
+        let preview = directory.path().join("preview.png");
+        super::image::save_png(&pixels, &preview)?;
+        let script = format!("{DPI_AWARE}\n{}", include_str!("select.ps1"));
+        let response = command_output(
+            powershell(&script)
+                .env("NUXSHOT_PREVIEW", preview)
+                .env("NUXSHOT_DESTINATION", destination.unwrap_or(Path::new(""))),
+        )?;
+        if response.trim().is_empty() {
+            return Ok(());
+        }
+        let selection: Selection = serde_json::from_str(&response)
+            .map_err(|error| PlatformError::Unavailable(error.to_string()))?;
+        output = selection.path.or(output);
+        let image = image::RgbaImage::from_raw(pixels.width, pixels.height, pixels.rgba)
+            .ok_or(PlatformError::InvalidData("invalid screenshot"))?;
+        let cropped = image::imageops::crop_imm(
+            &image,
+            selection.left,
+            selection.top,
+            selection.width,
+            selection.height,
+        )
+        .to_image();
+        pixels = PixelBuffer::new(cropped.width(), cropped.height(), cropped.into_raw())?;
+    }
+    match output {
+        Some(path) => super::image::save_png(&pixels, &path),
+        None => services.clipboard.write_image(&pixels),
+    }
+}
+
+fn png_directory() -> Result<TempDir, PlatformError> {
+    tempfile::tempdir().map_err(|error| PlatformError::Unavailable(error.to_string()))
+}
+
+fn powershell(script: &str) -> Command {
+    let mut command = Command::new("powershell.exe");
+    command
+        .creation_flags(0x08000000)
+        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command"])
+        .arg(format!(
+            "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.Encoding]::UTF8;\n{script}"
+        ));
+    command
+}
 
 fn ps_quote(value: &str) -> String {
-    value.replace('`', "``").replace('"', "`\"")
+    value
+        .replace('`', "``")
+        .replace('$', "`$")
+        .replace('"', "`\"")
 }
 fn powershell_status(script: &str) -> Result<(), PlatformError> {
-    let status = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ])
-        .status()
-        .map_err(|error| PlatformError::Unavailable(format!("PowerShell unavailable: {error}")))?;
-    status
-        .success()
-        .then_some(())
-        .ok_or_else(|| PlatformError::Unavailable("PowerShell operation failed".into()))
+    powershell_output(script).map(|_| ())
 }
 fn powershell_output(script: &str) -> Result<String, PlatformError> {
-    let output = Command::new("powershell")
-        .args([
-            "-NoProfile",
-            "-NonInteractive",
-            "-ExecutionPolicy",
-            "Bypass",
-            "-Command",
-            script,
-        ])
+    command_output(&mut powershell(script))
+}
+
+fn command_output(command: &mut Command) -> Result<String, PlatformError> {
+    let output = command
         .output()
         .map_err(|error| PlatformError::Unavailable(format!("PowerShell unavailable: {error}")))?;
     if output.status.success() {
@@ -125,10 +208,11 @@ impl CaptureProvider for WindowsCapture {
             .collect()
     }
     fn capture(&self, request: CaptureRequest) -> Result<CapturedFrame, PlatformError> {
-        let file =
-            NamedTempFile::new().map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        powershell_status(&capture_script(&request, &file.path().to_string_lossy()))?;
-        frame(file.path(), "windows/gdi")
+        let directory = png_directory()?;
+        let file = directory.path().join("capture.png");
+        let script = capture_script(&request, &file.to_string_lossy());
+        powershell_status(&format!("{DPI_AWARE}\n{script}"))?;
+        frame(&file, "windows/gdi")
     }
 }
 
@@ -138,28 +222,22 @@ impl ClipboardProvider for WindowsClipboard {
         "windows-clipboard"
     }
     fn read_image(&self) -> Result<Option<PixelBuffer>, PlatformError> {
-        let file =
-            NamedTempFile::new().map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        let path = ps_quote(&file.path().to_string_lossy());
+        let directory = png_directory()?;
+        let file = directory.path().join("clipboard.png");
+        let path = ps_quote(&file.to_string_lossy());
         powershell_status(&format!(
             "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; if ([Windows.Forms.Clipboard]::ContainsImage()) {{ [Windows.Forms.Clipboard]::GetImage().Save(\"{path}\",[Drawing.Imaging.ImageFormat]::Png) }}"
         ))?;
-        if file
-            .path()
-            .metadata()
-            .map(|metadata| metadata.len())
-            .unwrap_or(0)
-            == 0
-        {
+        if !file.exists() {
             return Ok(None);
         }
-        Ok(Some(frame(file.path(), "windows/clipboard")?.pixels))
+        Ok(Some(frame(&file, "windows/clipboard")?.pixels))
     }
     fn write_image(&self, image: &PixelBuffer) -> Result<(), PlatformError> {
-        let file =
-            NamedTempFile::new().map_err(|error| PlatformError::Unavailable(error.to_string()))?;
-        super::image::save_png(image, file.path())?;
-        let path = ps_quote(&file.path().to_string_lossy());
+        let directory = png_directory()?;
+        let file = directory.path().join("clipboard.png");
+        super::image::save_png(image, &file)?;
+        let path = ps_quote(&file.to_string_lossy());
         powershell_status(&format!(
             "Add-Type -AssemblyName System.Windows.Forms,System.Drawing; $img=[Drawing.Image]::FromFile(\"{path}\"); [Windows.Forms.Clipboard]::SetImage($img); $img.Dispose()"
         ))

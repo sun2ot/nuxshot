@@ -1,3 +1,5 @@
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 #[cfg(target_os = "linux")]
 #[path = "capture.rs"]
 mod capture;
@@ -58,8 +60,12 @@ mod platform;
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
-    let command = std::env::args().nth(1).unwrap_or_else(|| "diagnose".into());
-    if matches!(command.as_str(), "--version" | "-V") {
+    let mut arguments = std::env::args_os().skip(1);
+    let command = arguments
+        .next()
+        .unwrap_or_else(|| if cfg!(windows) { "capture" } else { "diagnose" }.into());
+    let command = command.to_string_lossy();
+    if matches!(command.as_ref(), "--version" | "-V") {
         println!("NuxShot {}", env!("CARGO_PKG_VERSION"));
         return;
     }
@@ -80,5 +86,21 @@ fn main() {
         );
         return;
     }
+    #[cfg(windows)]
+    {
+        let destination = arguments.next().map(std::path::PathBuf::from);
+        if arguments.next().is_some() {
+            eprintln!("Usage: nuxshot [capture|full|window] [output.png]");
+            std::process::exit(2);
+        }
+        if let Err(error) = platform::windows::run(&services, &command, destination.as_deref()) {
+            eprintln!("NuxShot: {error}");
+            if command == "capture" && destination.is_none() {
+                platform::windows::show_error(&error);
+            }
+            std::process::exit(1);
+        }
+    }
+    #[cfg(not(windows))]
     eprintln!("NuxShot native host is ready; command '{command}' needs the platform UI shell");
 }
