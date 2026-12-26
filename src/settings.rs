@@ -130,9 +130,6 @@ fn actions(host: &HostChannel, window: gtk::Window) {
             }
             let parent = window.clone();
             glib::spawn_future_local(async move {
-                if capture {
-                    glib::timeout_future(Duration::from_millis(160)).await;
-                }
                 let result = gio::spawn_blocking(move || launch(&command)).await;
                 if capture {
                     parent.present();

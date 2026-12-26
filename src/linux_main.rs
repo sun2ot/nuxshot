@@ -68,7 +68,12 @@ fn capture_ui(screens: &[Screen], initial: Option<Image>) -> Result<()> {
         }
         win.present();
     }
+    // Flush the initial present before entering the blocking event loop. GTK
+    // otherwise waits for its first event, which makes the dimmed capture
+    // surface appear one frame later on some compositors.
+    while window::step(false) {}
     windows[0].activate(true);
+    window::step(false);
     loop {
         window::step(true);
         for (id, source) in windows.iter().enumerate() {
