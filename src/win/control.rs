@@ -36,6 +36,7 @@ use windows_sys::{
 const TRAY: u32 = WM_APP + 100;
 const REQUEST: u32 = WM_APP + 101;
 const PRESENT: u32 = WM_APP + 102;
+const TRAY_FORWARD: u32 = WM_APP + 103;
 const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
 const TRAY_CLASS: *const u16 = w!("NuxShot.Tray");
 const FIRST: i32 = 0x4e00;
@@ -156,7 +157,18 @@ unsafe extern "system" fn tray_window_proc(
     param: usize,
     data: isize,
 ) -> isize {
-    unsafe { DefWindowProcW(window, message, param, data) }
+    unsafe {
+        // Explorer can deliver the Shell_NotifyIcon callback synchronously
+        // through this window procedure. Re-queue it so the control-center
+        // message loop handles both synchronous and queued callbacks in one
+        // place. A separate message value avoids forwarding the same message
+        // again if it is ever dispatched through this procedure.
+        if message == TRAY {
+            PostMessageW(window, TRAY_FORWARD, param, data);
+            return 0;
+        }
+        DefWindowProcW(window, message, param, data)
+    }
 }
 
 impl Drop for Tray {
@@ -526,12 +538,14 @@ pub fn run(services: &PlatformServices, background: bool) -> Result<()> {
                 None
             }
             PRESENT => Some("open"),
-            TRAY => match tray_action(message.lParam as u32, settings.preferences.tray_capture) {
-                Some(TrayAction::Capture) => Some("capture"),
-                Some(TrayAction::Open) => Some("open"),
-                Some(TrayAction::Menu) => menu(message.hwnd),
-                None => None,
-            },
+            TRAY | TRAY_FORWARD => {
+                match tray_action(message.lParam as u32, settings.preferences.tray_capture) {
+                    Some(TrayAction::Capture) => Some("capture"),
+                    Some(TrayAction::Open) => Some("open"),
+                    Some(TrayAction::Menu) => menu(message.hwnd),
+                    None => None,
+                }
+            }
             WM_HOTKEY if message.hwnd.is_null() => ShortcutAction::ALL
                 .get(message.wParam.wrapping_sub(FIRST as usize))
                 .map(|action| action.command()),
