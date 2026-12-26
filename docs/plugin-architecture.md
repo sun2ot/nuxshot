@@ -401,8 +401,10 @@ The first implementation slices are now present in `src/platform/`:
 - `linux_shortcuts.rs` adapts KGlobalAccel; settings become data-only
   `ShortcutBinding` values before reaching the provider.
 - `linux_portal.rs` implements the xdg-desktop-portal Screenshot request and
-  response lifecycle for desktop capture; the host selects it on Wayland when
-  the portal owns the session bus and otherwise uses legacy capture.
+  response lifecycle; the host selects it on Wayland when the portal owns the
+  session bus and otherwise uses legacy capture. The current overlay still
+  uses the legacy provider, by design, until an interactive provider seam is
+  extracted.
 - `host::CaptureService::execute` is the business facade for desktop/display/
   window/area capture, so command code no longer hand-builds provider requests.
 - `plugins.rs` now includes a versioned JSON message protocol and a host-side

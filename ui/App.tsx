@@ -57,13 +57,6 @@ const quickActions: { title: string; command: LaunchCommand }[] = [
   { title: "延迟截图", command: "delay" },
   { title: "贴图", command: "pin" },
 ];
-const descriptions = [
-  "保存位置、通知和托盘行为",
-  "选区辅助、指针和默认标注",
-  "贴图缩放、透明度和文字识别",
-  "滚动拼接的采样与停顿策略",
-  "全局快捷键与桌面注册",
-];
 const colors = [
   "#ff525d",
   "#ffb832",
@@ -204,7 +197,6 @@ function PlatformCard() {
       <View class="flex-row items-center justify-between">
         <View class="gap-1">
           <Text class="text-sm font-semibold text-[#202943]">当前桌面后端</Text>
-          <Text class={quiet}>平台能力通过 host 统一编排</Text>
         </View>
         <View class="rounded-full bg-[#e7e7ff] px-3 py-1">
           <Text class="text-xs font-semibold text-[#4338ca]">
@@ -239,11 +231,6 @@ function PlatformCard() {
           <Text class="text-xs text-[#475569]">{platform.architecture}</Text>
         </View>
       </View>
-      {platform.capabilities?.length ? (
-        <Text class={quiet}>
-          {"可用能力 " + platform.capabilities.length + " 项"}
-        </Text>
-      ) : null}
     </View>
   );
 }
@@ -338,9 +325,6 @@ function Pin() {
         options={["auto", "chi_sim", "chi_tra", "eng"]}
         labels={["自动", "简体中文", "繁体中文", "英语"]}
       />
-      <Text class={quiet + " mt-4"}>
-        {windows ? "使用 Windows 本地 OCR。自动模式跟随系统语言；缺少语言请在 Windows 语言选项中安装文字识别。" : "自动模式使用本机已安装的中英文 Tesseract 语言包。"}
-      </Text>
     </View>
   );
 }
@@ -359,9 +343,6 @@ function LongShot() {
         options={[60, 80, 120, 200]}
         unit=" ms"
       />
-      <Text class={quiet + " mt-4"}>
-        框选后点击工具栏的长截图，缓慢向下滚动。预览显示拼接末尾，左键完成，右键取消。
-      </Text>
     </View>
   );
 }
@@ -391,9 +372,6 @@ function Shortcuts() {
           />
         </View>
       ))}
-      <Text class={quiet + " mt-4"}>
-        点击按键框录制组合键，Esc 取消，Backspace 清除。
-      </Text>
       {windows ? null : (
         <Button
           class={chip + " self-start mt-3 bg-[#f4f5fa]"}
@@ -464,7 +442,6 @@ function App() {
         </View>
         <View class="mt-2 gap-1">
           <Text class="text-xl font-bold text-[#172033]">{names[page()]}</Text>
-          <Text class={quiet}>{descriptions[page()]}</Text>
         </View>
         <Scroll
           class="flex-1 bg-white rounded-2xl border border-[#e6e9f2]"

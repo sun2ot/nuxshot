@@ -155,6 +155,46 @@ Permission failures should be typed (`PermissionDenied`, `UserCancelled`,
 `Unsupported`) so the UI can explain the next action instead of showing a
 backend-specific error string.
 
+## Desktop compatibility assessment
+
+This is the code-level support matrix for the current 0.6.x implementation;
+it distinguishes a working backend from a desktop-specific enhancement.
+
+| Environment | Capture path | Shortcuts and tray | Current boundary |
+| --- | --- | --- | --- |
+| KDE on X11 | X11 root capture, KWin window/area capture, Spectacle fallback | KGlobalAccel and StatusNotifierItem | Supported legacy path; KWin is optional for full-screen capture |
+| KDE on Wayland | KWin `ScreenShot2` for the editor, portal for host full/window actions | KGlobalAccel and StatusNotifierItem | Supported when KWin, portal and session services are available |
+| niri on Wayland | xdg-desktop-portal for host actions; no KWin provider | No niri-specific shortcut or tray provider | Full/window host actions can work with a portal; custom overlay, long capture and shortcuts need a follow-up backend |
+| 银河麒麟 X11 | X11 root capture and the KDE/Spectacle compatibility probes | KGlobalAccel only when its service is present; StatusNotifierItem when a host is present | The X11 capture path is usable, but there is no UKUI-specific integration |
+| 银河麒麟 Wayland | xdg-desktop-portal when the session bus provides it | Depends on the desktop services | Portal-backed host actions are available; editor parity is not guaranteed without a compositor provider |
+
+The Windows port is isolated behind `cfg(windows)` and does not change the
+Linux capture, clipboard, shortcut, or tray modules. Linux regression risk is
+therefore in shared UI/data contracts rather than native capture code. The
+remaining Linux gap is architectural rather than a Windows regression:
+`linux_main::capture_ui` still enters the legacy overlay directly, while
+`CaptureService` is used by `full` and `window`. The next platform work should
+inject an interactive capture provider into that overlay instead of adding
+more desktop-name branches.
+
+## Architecture health
+
+The project is suitable for continued multi-platform development, with a
+healthy but incomplete boundary:
+
+- **Healthy**: data-only capture contracts, typed platform errors, capability
+  grants, provider selection, and target-specific dependencies are already in
+  place; the Windows control center and Linux host share the same settings UI.
+- **Needs consolidation**: Linux region capture, long capture, active-window
+  semantics, and display enumeration still bypass or exceed the provider
+  contract in the legacy modules.
+- **Desktop coverage debt**: niri and UKUI/银河麒麟 have no native shortcut,
+  tray, or compositor adapters; portal fallback is intentionally limited.
+- **Recommended direction**: finish the interactive capture seam, add portal
+  display/selection contract tests, then implement desktop adapters one at a
+  time. Do not move platform calls back into the editor or duplicate Windows
+  behavior in Linux modules.
+
 ## UI and rendering
 
 The current GTK/NSH FFI layer should not own capture policy. There are two

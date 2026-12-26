@@ -237,6 +237,30 @@ fn menu(window: HWND) -> Option<&'static str> {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum TrayAction {
+    Open,
+    Capture,
+    Menu,
+}
+
+fn tray_action(message: u32, capture_on_left_click: bool) -> Option<TrayAction> {
+    match message {
+        WM_LBUTTONUP => Some(if capture_on_left_click {
+            TrayAction::Capture
+        } else {
+            TrayAction::Open
+        }),
+        WM_LBUTTONDBLCLK => Some(TrayAction::Open),
+        WM_RBUTTONUP | WM_CONTEXTMENU => Some(TrayAction::Menu),
+        _ => None,
+    }
+}
+
+fn is_close_message(message: u32, param: usize) -> bool {
+    message == WM_CLOSE || (message == WM_SYSCOMMAND && (param as u32 & 0xfff0) == SC_CLOSE)
+}
+
 unsafe extern "system" fn subclass(
     window: HWND,
     message: u32,
@@ -246,7 +270,7 @@ unsafe extern "system" fn subclass(
     tray: usize,
 ) -> isize {
     unsafe {
-        if message == WM_CLOSE {
+        if is_close_message(message, param) {
             if tray != 0 {
                 ShowWindow(window, SW_HIDE);
             } else {
@@ -423,14 +447,11 @@ pub fn run(services: &PlatformServices, background: bool) -> Result<()> {
                 None
             }
             PRESENT => Some("open"),
-            TRAY => match message.lParam as u32 {
-                WM_LBUTTONUP => Some(if settings.preferences.tray_capture {
-                    "capture"
-                } else {
-                    "open"
-                }),
-                WM_RBUTTONUP => menu(message.hwnd),
-                _ => None,
+            TRAY => match tray_action(message.lParam as u32, settings.preferences.tray_capture) {
+                Some(TrayAction::Capture) => Some("capture"),
+                Some(TrayAction::Open) => Some("open"),
+                Some(TrayAction::Menu) => menu(message.hwnd),
+                None => None,
             },
             WM_HOTKEY if message.hwnd.is_null() => ShortcutAction::ALL
                 .get(message.wParam.wrapping_sub(FIRST as usize))
@@ -445,7 +466,12 @@ pub fn run(services: &PlatformServices, background: bool) -> Result<()> {
         };
         match action {
             Some("open") => unsafe {
-                ShowWindow(window, SW_RESTORE);
+                if IsIconic(window) != 0 {
+                    ShowWindow(window, SW_RESTORE);
+                } else {
+                    ShowWindow(window, SW_SHOW);
+                }
+                BringWindowToTop(window);
                 SetForegroundWindow(window);
             },
             Some("quit") => break,
@@ -474,5 +500,26 @@ mod tests {
             hotkey("cmd+shift+f12"),
             Some((MOD_WIN | MOD_SHIFT | MOD_NOREPEAT, VK_F12 as u32))
         );
+    }
+
+    #[test]
+    fn closing_system_command_is_handled_like_close() {
+        assert!(is_close_message(WM_CLOSE, 0));
+        assert!(is_close_message(WM_SYSCOMMAND, SC_CLOSE as usize));
+        assert!(is_close_message(
+            WM_SYSCOMMAND,
+            (SC_CLOSE | 0x0002) as usize
+        ));
+        assert!(!is_close_message(WM_SYSCOMMAND, SC_MINIMIZE as usize));
+    }
+
+    #[test]
+    fn tray_clicks_restore_or_capture_and_context_opens_menu() {
+        assert_eq!(tray_action(WM_LBUTTONUP, false), Some(TrayAction::Open));
+        assert_eq!(tray_action(WM_LBUTTONUP, true), Some(TrayAction::Capture));
+        assert_eq!(tray_action(WM_LBUTTONDBLCLK, true), Some(TrayAction::Open));
+        assert_eq!(tray_action(WM_RBUTTONUP, false), Some(TrayAction::Menu));
+        assert_eq!(tray_action(WM_CONTEXTMENU, false), Some(TrayAction::Menu));
+        assert_eq!(tray_action(WM_MOUSEMOVE, false), None);
     }
 }

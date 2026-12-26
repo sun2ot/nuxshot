@@ -25,10 +25,14 @@ pub fn current_status(tray: bool) -> Value {
     let (session_name, capture, backend) = match session {
         SessionKind::Wayland => (
             "Wayland",
-            "xdg-desktop-portal（首选）/ legacy 回退",
-            "linux-portal",
+            "portal 主机操作 / 兼容编辑器",
+            "linux-portal + linux-legacy",
         ),
-        SessionKind::X11 => ("X11", "X11 桌面 / KWin 窗口截图", "linux-legacy"),
+        SessionKind::X11 => (
+            "X11",
+            "X11 根窗口 / KWin 窗口 / Spectacle 回退",
+            "linux-legacy",
+        ),
         SessionKind::Unknown => ("未知会话", "自动探测", "待探测"),
     };
     json!({
@@ -37,7 +41,7 @@ pub fn current_status(tray: bool) -> Value {
         "capture_backend": backend,
         "shortcuts": "KDE KGlobalAccel（可选）",
         "tray": if tray { "StatusNotifierItem" } else { "未检测到托盘" },
-        "architecture": "Linux host（可插拔改造中）"
+        "architecture": "Host + provider adapters"
         ,"capabilities": [
             "screen-capture", "window-capture", "clipboard",
             "global-shortcuts", "notifications", "tray", "filesystem"
