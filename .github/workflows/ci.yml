@@ -15,7 +15,7 @@ jobs:
       - name: Install Linux development libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libgtk-4-dev libgraphene-1.0-dev libx11-dev libzxing3 libzxing-dev desktop-file-utils meson ninja-build libwayland-dev wayland-protocols gobject-introspection libgirepository1.0-dev valac clang lld
+          sudo apt-get install -y pkg-config libgtk-4-dev libgraphene-1.0-dev libx11-dev desktop-file-utils meson ninja-build libwayland-dev wayland-protocols gobject-introspection libgirepository1.0-dev valac clang lld
           # Ubuntu 24.04 ships GTK3 layer-shell, but not the GTK4 package.
           # Build the maintained GTK4 library so the FFI link is reproducible.
           git clone --depth=1 https://github.com/wmww/gtk4-layer-shell.git "$RUNNER_TEMP/gtk4-layer-shell"

@@ -38,7 +38,6 @@ fn build_ui() -> Result<(), Box<dyn std::error::Error>> {
         "libglib-2.0.so.0",
         "libcairo.so.2",
         "libX11.so.6",
-        "libZXing.so.3",
     ] {
         println!("cargo:rustc-link-lib=dylib:+verbatim={soname}");
     }

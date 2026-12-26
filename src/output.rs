@@ -1,7 +1,6 @@
 use crate::graphics::Image;
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use std::{
-    ffi::{CStr, c_void},
     path::{Path, PathBuf},
     process::Command,
     time::SystemTime,
@@ -112,23 +111,6 @@ pub fn ocr(image: &Image) -> Result<String> {
     Ok(value.trim().into())
 }
 
-unsafe extern "C" {
-    fn ZXing_ImageView_new(
-        data: *const u8,
-        width: i32,
-        height: i32,
-        format: u32,
-        row: i32,
-        pixel: i32,
-    ) -> *mut c_void;
-    fn ZXing_ImageView_delete(view: *mut c_void);
-    fn ZXing_ReadBarcodes(view: *mut c_void, options: *const c_void) -> *mut c_void;
-    fn ZXing_Barcodes_size(codes: *const c_void) -> i32;
-    fn ZXing_Barcodes_at(codes: *const c_void, index: i32) -> *const c_void;
-    fn ZXing_Barcode_text(code: *const c_void) -> *mut i8;
-    fn ZXing_Barcodes_delete(codes: *mut c_void);
-    fn ZXing_free(ptr: *mut c_void);
-}
 pub fn qr(image: &Image) -> Result<String> {
     let gray = image
         .pixels()
@@ -137,28 +119,9 @@ pub fn qr(image: &Image) -> Result<String> {
         .iter()
         .map(|p| ((p[0] as u32 * 29 + p[1] as u32 * 150 + p[2] as u32 * 77) >> 8) as u8)
         .collect::<Vec<_>>();
-    let mut values = Vec::new();
-    // ZXing-C ImageFormat::Lum. The view borrows gray for this synchronous read.
-    unsafe {
-        let view = ZXing_ImageView_new(gray.as_ptr(), image.w, image.h, 0x01000000, image.w, 1);
-        ensure!(!view.is_null(), "扫码图像无效");
-        let codes = ZXing_ReadBarcodes(view, std::ptr::null());
-        ZXing_ImageView_delete(view);
-        if !codes.is_null() {
-            for i in 0..ZXing_Barcodes_size(codes) {
-                let s = ZXing_Barcode_text(ZXing_Barcodes_at(codes, i));
-                if !s.is_null() {
-                    values.push(CStr::from_ptr(s).to_string_lossy().into_owned());
-                    ZXing_free(s.cast());
-                }
-            }
-            ZXing_Barcodes_delete(codes);
-        }
-    }
-    if values.is_empty() {
-        bail!("选区内没有可识别的二维码或条形码")
-    }
-    Ok(values.join("\n"))
+    let result = rxing::helpers::detect_in_luma(gray, image.w as u32, image.h as u32, None)
+        .map_err(|_| anyhow::anyhow!("选区内没有可识别的二维码或条形码"))?;
+    Ok(result.getText().to_owned())
 }
 
 pub fn pin(image: &Image, x: i32, y: i32, screen: usize, scale: f64) -> Result<()> {

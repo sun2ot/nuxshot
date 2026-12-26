@@ -16,6 +16,7 @@ anyhow = "1"
 nsh-core = { version = "=0.11.0", default-features = false }
 nsh-base = { version = "=0.11.0", default-features = false }
 nsh-engine = { version = "=0.11.0", default-features = false }
+rxing = { version = "0.9.4", default-features = false, features = ["decoders", "qrcode", "oned", "datamatrix", "encoding_rs"] }
 
 [target.'cfg(windows)'.dependencies]
 nsh-platform-windows = { version = "=0.11.0", default-features = false, features = ["js", "svg"] }
@@ -27,7 +28,6 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 base64 = "0.22"
-rxing = { version = "0.9.4", default-features = false, features = ["decoders", "qrcode", "oned", "datamatrix", "encoding_rs"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 nsh-platform-linux = { version = "=0.11.0", default-features = false, features = ["js"] }
