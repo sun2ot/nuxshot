@@ -1,5 +1,4 @@
 #!/usr/bin/env bash
-set -eo pipefail
+set -euo pipefail
 cd "$(dirname "$0")/.."
-source "$HOME/tools/env.sh"
-cargo fetch --locked --target x86_64-unknown-linux-gnu
+exec bash scripts/cargo.sh fetch --locked --target x86_64-unknown-linux-gnu

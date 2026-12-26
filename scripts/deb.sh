@@ -21,9 +21,11 @@ install -Dm644 assets/icons/nuxshot-tray-dark.svg "$stage/usr/share/icons/hicolo
 install -Dm644 assets/icons/nuxshot-tray-light.svg "$stage/usr/share/icons/hicolor/scalable/apps/nuxshot-tray-light.svg"
 ln -s nuxshot.svg "$stage/usr/share/icons/hicolor/scalable/apps/io.github.sun2ot.nuxshot.svg"
 doc="$stage/usr/share/doc/nuxshot"
-install -Dm644 CHANGELOG.md "$doc/CHANGELOG.md"
-install -m644 LICENSE "$doc/"
-if test -f NOTICE; then
+install -Dm644 LICENSE "$doc/LICENSE"
+if [[ -f CHANGELOG.md ]]; then
+    install -m644 CHANGELOG.md "$doc/"
+fi
+if [[ -f NOTICE ]]; then
     install -m644 NOTICE "$doc/"
     cat NOTICE LICENSE > "$doc/copyright"
 else
