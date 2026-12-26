@@ -1,19 +1,33 @@
-fn main() {
-    let sets = [nsh_base::registry_of([
-        nsh_base::parts::core as nsh_base::parts::Part,
-        nsh_base::parts::fields,
-    ])
-    .into()];
-    let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    println!("cargo:rerun-if-changed=ui/App.tsx");
+    println!("cargo:rerun-if-changed=ui/Preview.tsx");
+    #[cfg(target_os = "linux")]
+    build_linux_ui()?;
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn build_linux_ui() -> Result<(), Box<dyn std::error::Error>> {
+    let sets = vec![
+        nsh_base::registry_of([
+            nsh_base::parts::core as nsh_base::parts::Part,
+            nsh_base::parts::fields,
+        ])
+        .into(),
+    ];
+    let out =
+        std::path::PathBuf::from(std::env::var_os("OUT_DIR").ok_or("OUT_DIR is not set by Cargo")?);
     for name in ["App", "Preview"] {
         let path = format!("ui/{name}.tsx");
-        println!("cargo:rerun-if-changed={path}");
-        let source = std::fs::read_to_string(&path).unwrap();
-        let code =
-            nsh_bundler::compile_module(&path, &source, &sets).expect("compile NSH interface");
-        std::fs::write(out.join(format!("{name}.js")), code).unwrap();
+        let bundle = nsh_bundler::bundle(&nsh_bundler::BundleOptions {
+            entry: std::path::PathBuf::from(&path),
+            minify: false,
+            split: false,
+            ui_sets: sets.clone(),
+            ..Default::default()
+        })?;
+        std::fs::write(out.join(format!("{name}.js")), bundle.code)?;
     }
-    // The layer-shell hooks must resolve before GTK loads libwayland.
     for soname in [
         "libgtk4-layer-shell.so.0",
         "libgtk-4.so.1",
@@ -26,4 +40,5 @@ fn main() {
     ] {
         println!("cargo:rustc-link-lib=dylib:+verbatim={soname}");
     }
+    Ok(())
 }

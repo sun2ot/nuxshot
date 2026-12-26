@@ -1,4 +1,5 @@
 //! Persistent shortcut settings and KDE's session-bus global shortcut service.
+use crate::platform::core::ShortcutBinding;
 use crate::preferences::Preferences;
 use anyhow::{Context, Result, anyhow, bail};
 use nsh_core::keymap::{Key, Keystroke};
@@ -292,10 +293,22 @@ fn action_descriptor(action: ShortcutAction) -> Vec<String> {
     ]
 }
 
-/// Registers the four actions with KGlobalAccel and writes the selected keys.
-pub fn apply(connection: &Connection, settings: &Settings) -> Result<()> {
+pub fn bindings(settings: &Settings) -> Result<Vec<ShortcutBinding>> {
     let mut checked = settings.clone();
     checked.normalize()?;
+    Ok(ShortcutAction::ALL
+        .into_iter()
+        .map(|action| ShortcutBinding {
+            id: action.id().into(),
+            accelerator: checked.shortcuts[action.index()].clone(),
+            action: action.label().into(),
+        })
+        .collect())
+}
+
+/// Applies data-only shortcut bindings. Platform adapters call this function;
+/// settings parsing and persistence stay outside the provider.
+pub fn apply_bindings(connection: &Connection, bindings: &[ShortcutBinding]) -> Result<()> {
     let proxy = Proxy::new(connection, SERVICE, OBJECT, INTERFACE)
         .context("无法连接 KDE 全局快捷键服务")?;
     let mut conflicts = Vec::new();
@@ -312,15 +325,17 @@ pub fn apply(connection: &Connection, settings: &Settings) -> Result<()> {
             proxy.call_method("setForeignShortcut", &(id, Vec::<i32>::new()))?;
         }
     }
-    for action in ShortcutAction::ALL {
+    for binding in bindings {
+        let action = ShortcutAction::from_id(&binding.id)
+            .with_context(|| format!("未知快捷键动作 {}", binding.id))?;
         let descriptor = action_descriptor(action);
         proxy
             .call::<_, _, ()>("doRegister", &(descriptor.clone(),))
             .with_context(|| format!("注册“{}”动作失败", action.label()))?;
-        let keys = if checked.shortcuts[action.index()].is_empty() {
+        let keys = if binding.accelerator.is_empty() {
             Vec::new()
         } else {
-            let stroke = parse_keystroke(&checked.shortcuts[action.index()])?;
+            let stroke = parse_keystroke(&binding.accelerator)?;
             vec![qt_key(stroke).context("无法转换快捷键")?]
         };
         let applied: Vec<i32> = proxy
@@ -467,5 +482,15 @@ mod tests {
         assert_eq!(loaded.shortcuts[0], "ctrl+alt+x");
         assert_eq!(loaded.shortcuts[1], ShortcutAction::Pin.default_keys());
         assert!(loaded.shortcuts[2].is_empty());
+    }
+
+    #[test]
+    fn bindings_are_platform_neutral() {
+        let settings = Settings::default();
+        let bindings = bindings(&settings).unwrap();
+        assert_eq!(bindings.len(), ShortcutAction::ALL.len());
+        assert_eq!(bindings[0].id, "capture");
+        assert_eq!(bindings[0].accelerator, "ctrl+alt+s");
+        assert_eq!(bindings[0].action, "区域截图");
     }
 }

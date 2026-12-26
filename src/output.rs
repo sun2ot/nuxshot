@@ -1,26 +1,16 @@
-use crate::{capture, graphics::Image};
+use crate::graphics::Image;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     ffi::{CStr, c_void},
-    io::Write,
     path::{Path, PathBuf},
-    process::{Command, Stdio},
+    process::Command,
     time::SystemTime,
 };
 use tempfile::{Builder, NamedTempFile};
 
 pub fn notify(message: &str) {
-    if let Ok(mut child) = Command::new("notify-send")
-        .args([
-            "-a", "NuxShot", "-i", "nuxshot", "-t", "2800", "NuxShot", message,
-        ])
-        .spawn()
-    {
-        // A missing notification daemon may take seconds to time out.
-        std::thread::spawn(move || {
-            let _ = child.wait();
-        });
-    }
+    let _ = crate::platform::host::PlatformServices::linux_shared()
+        .and_then(|services| services.notify("NuxShot", message));
 }
 pub fn success(message: &str) {
     if crate::preferences::current().notifications {
@@ -33,14 +23,10 @@ pub fn directory() -> Result<PathBuf> {
         std::fs::create_dir_all(configured)?;
         return Ok(configured.clone());
     }
-    let dir = Command::new("xdg-user-dir")
-        .arg("PICTURES")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()))
-        .filter(|p| p.is_absolute())
-        .unwrap_or(PathBuf::from(std::env::var_os("HOME").context("未设置 HOME")?).join("Pictures"))
+    let dir = crate::platform::host::PlatformServices::linux_shared()
+        .and_then(|services| services.paths())
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?
+        .pictures_dir
         .join("NuxShot");
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
@@ -62,28 +48,18 @@ pub fn png(image: &Image) -> Result<NamedTempFile> {
     image.save(file.path())?;
     Ok(file)
 }
-fn clipboard(mime: &str, source: Stdio) -> Result<()> {
-    let mut cmd = if capture::x11() {
-        let mut c = Command::new("xclip");
-        c.args(["-selection", "clipboard", "-t", mime]);
-        c
-    } else {
-        let mut c = Command::new("wl-copy");
-        c.args(["--type", mime]);
-        c
-    };
-    ensure!(
-        cmd.stdin(source)
-            .status()
-            .context("需要 wl-clipboard 或 X11 的 xclip")?
-            .success(),
-        "无法复制到剪贴板"
-    );
-    Ok(())
-}
 pub fn copy(image: &Image) -> Result<()> {
-    let file = png(image)?;
-    clipboard("image/png", file.reopen()?.into())?;
+    crate::platform::host::PlatformServices::linux_shared()
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?
+        .write_clipboard_image(
+            &crate::platform::core::PixelBuffer::new(
+                image.w as u32,
+                image.h as u32,
+                image.pixels().to_vec(),
+            )
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?,
+        )
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     if crate::preferences::current().auto_save {
         save(image)?;
     }
@@ -91,33 +67,18 @@ pub fn copy(image: &Image) -> Result<()> {
 }
 pub fn text(value: &str) -> Result<()> {
     ensure!(!value.trim().is_empty(), "选区内未识别到文字");
-    let mut f = NamedTempFile::new()?;
-    f.write_all(value.as_bytes())?;
-    clipboard(
-        if capture::x11() {
-            "UTF8_STRING"
-        } else {
-            "text/plain;charset=utf-8"
-        },
-        f.reopen()?.into(),
-    )
+    crate::platform::host::PlatformServices::linux_shared()
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?
+        .write_clipboard_text(value)
+        .map_err(|error| anyhow::anyhow!(error.to_string()))
 }
 pub fn paste() -> Result<Image> {
-    let f = NamedTempFile::new()?;
-    let mut cmd = if capture::x11() {
-        let mut c = Command::new("xclip");
-        c.args(["-selection", "clipboard", "-t", "image/png", "-o"]);
-        c
-    } else {
-        let mut c = Command::new("wl-paste");
-        c.args(["-n", "--type", "image/png"]);
-        c
-    };
-    ensure!(
-        cmd.stdout(f.reopen()?).status()?.success(),
-        "剪贴板里没有 PNG 图像"
-    );
-    Image::load(f.path())
+    let pixels = crate::platform::host::PlatformServices::linux_shared()
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?
+        .read_clipboard_image()
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?
+        .context("剪贴板里没有 PNG 图像")?;
+    Image::from_bytes(pixels.width as i32, pixels.height as i32, &pixels.rgba)
 }
 pub fn ocr(image: &Image) -> Result<String> {
     let file = png(image)?;
@@ -224,9 +185,8 @@ pub fn stdin_image() -> Result<Image> {
     Image::load(f.path())
 }
 pub fn open(path: &Path) -> Result<()> {
-    ensure!(
-        Command::new("xdg-open").arg(path).status()?.success(),
-        "无法打开目录"
-    );
-    Ok(())
+    crate::platform::host::PlatformServices::linux_shared()
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?
+        .open_path(path)
+        .map_err(|error| anyhow::anyhow!(error.to_string()))
 }

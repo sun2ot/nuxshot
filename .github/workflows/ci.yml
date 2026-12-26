@@ -1,0 +1,64 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - name: Install Linux development libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libgtk-4-dev libgraphene-1.0-dev libx11-dev libzxing3 libzxing-dev desktop-file-utils meson ninja-build libwayland-dev wayland-protocols gobject-introspection libgirepository1.0-dev valac
+          # Ubuntu 24.04 ships GTK3 layer-shell, but not the GTK4 package.
+          # Build the maintained GTK4 library so the FFI link is reproducible.
+          git clone --depth=1 https://github.com/wmww/gtk4-layer-shell.git "$RUNNER_TEMP/gtk4-layer-shell"
+          meson setup "$RUNNER_TEMP/gtk4-layer-shell/build" "$RUNNER_TEMP/gtk4-layer-shell" \
+            -Dexamples=false -Dtests=false -Dsmoke-tests=false --prefix=/usr
+          meson compile -C "$RUNNER_TEMP/gtk4-layer-shell/build"
+          sudo meson install -C "$RUNNER_TEMP/gtk4-layer-shell/build"
+          sudo ldconfig
+      - name: Rust format
+        run: cargo fmt --all -- --check
+      - name: Rust tests
+        run: cargo test --locked
+      - name: Release build
+        run: cargo build --locked --release
+      - name: Validate desktop entry
+        run: desktop-file-validate packaging/nuxshot.desktop
+      - name: Type-check TSX
+        run: |
+          npm_config_cache="$RUNNER_TEMP/npm-cache" npx --yes --package typescript tsc --noEmit \
+            --jsx preserve --skipLibCheck --moduleResolution bundler --module esnext --target es2020 \
+            tests/tsx-shim.d.ts ui/model.ts ui/App.tsx ui/Preview.tsx
+
+  manifests:
+    name: Platform manifest (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            packaging_dir: windows
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            packaging_dir: macos
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - name: Validate Cargo target metadata
+        run: cargo metadata --locked --no-deps --format-version 1 --filter-platform ${{ matrix.target }}
+      - name: Cross-target compile
+        run: cargo check --locked --target ${{ matrix.target }}
+      - name: Validate packaging manifest
+        shell: bash
+        run: test -f packaging/${{ matrix.packaging_dir }}/README.md

@@ -87,7 +87,9 @@ use nsh_engine::{Bundle, Policy};
 use serde_json::json;
 pub fn frontend(source: &str) -> App {
     let policy = Policy {
-        declared: Some(nsh_core::access::Capabilities::from_json(&json!({"host":true})).unwrap()),
+        declared: Some(
+            nsh_core::access::Capabilities::from_json(&json!({"host":true})).unwrap_or_default(),
+        ),
         ..Default::default()
     };
     App::Js(Bundle::source(source.to_owned()).with_policy(policy))
@@ -104,7 +106,10 @@ pub(crate) fn app_view() -> Rc<AppView> {
 // Build transparent high-DPI glyphs once. NSH owns layout, selection,
 // hover, accessibility and activation for all eighteen toolbar controls.
 fn glyph(action: Action) -> ImageSrc {
-    let mut icon = Image::new(48, 48).expect("48px icon surface");
+    let mut icon = match Image::new(48, 48) {
+        Ok(icon) => icon,
+        Err(_) => return ImageSrc::rgba(48, 48, vec![0; 48 * 48 * 4]),
+    };
     {
         let c = icon.canvas();
         c.translate(24., 24.);

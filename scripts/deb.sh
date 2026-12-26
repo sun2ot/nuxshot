@@ -22,8 +22,13 @@ install -Dm644 assets/icons/nuxshot-tray-light.svg "$stage/usr/share/icons/hicol
 ln -s nuxshot.svg "$stage/usr/share/icons/hicolor/scalable/apps/io.github.sun2ot.nuxshot.svg"
 doc="$stage/usr/share/doc/nuxshot"
 install -Dm644 CHANGELOG.md "$doc/CHANGELOG.md"
-install -m644 LICENSE NOTICE "$doc/"
-cat NOTICE LICENSE > "$doc/copyright"
+install -m644 LICENSE "$doc/"
+if test -f NOTICE; then
+    install -m644 NOTICE "$doc/"
+    cat NOTICE LICENSE > "$doc/copyright"
+else
+    install -m644 LICENSE "$doc/copyright"
+fi
 bash scripts/cargo.sh metadata --offline --locked --format-version 1 \
     --filter-platform x86_64-unknown-linux-gnu | python3 scripts/licenses.py | \
     gzip -n -9 > "$doc/THIRD-PARTY-LICENSES.gz"
@@ -49,9 +54,9 @@ Installed-Size: $size
 Depends: ${deps#shlibs:Depends=}, wl-clipboard, xclip, libnotify-bin, xdg-utils, librsvg2-common
 Recommends: tesseract-ocr, tesseract-ocr-eng, tesseract-ocr-chi-sim, fonts-noto-cjk
 Suggests: kde-spectacle
-Description: Rust and Native Shell screenshot tool for KDE Plasma
- Select, annotate, copy and pin screenshots on Wayland and X11.
- Supports manual scrolling capture, offline OCR and barcode detection.
+Description: Rust and Native Shell screenshot tool
+ Select, annotate, copy and pin screenshots on Linux desktops.
+ Supports portal and legacy capture, manual scrolling, offline OCR and barcodes.
 EOF
 "$stage/usr/bin/nuxshot" --version
 dpkg-deb --root-owner-group -Zxz -z6 --build "$stage" "dist/nuxshot_${version}_${arch}.deb"

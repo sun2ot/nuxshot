@@ -1,10 +1,10 @@
 use crate::{
-    capture::{self, KWin, Screen, Target},
+    capture::{self, Screen},
     graphics::*,
+    platform,
     window::{self, Event, Window},
-    x11,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use std::time::{Duration, Instant};
 
 // Look for the same content in successive frames. Matching two separated
@@ -198,14 +198,21 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
         r.w.round(),
         r.h.round(),
     );
-    let kwin = if capture::x11() {
-        None
-    } else {
-        Some(KWin::connect()?)
-    };
-    let grab = || match &kwin {
-        Some(kw) => kw.grab(Target::Area(area)),
-        None => x11::grab(area, s.scale),
+    let capture_service = platform::host::CaptureService::linux();
+    let grab = || {
+        let frame = capture_service
+            .execute(platform::host::CaptureAction::Area(platform::core::Rect {
+                x: area.x,
+                y: area.y,
+                w: area.w,
+                h: area.h,
+            }))
+            .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+        Image::from_bytes(
+            frame.pixels.width as i32,
+            frame.pixels.height as i32,
+            &frame.pixels.rgba,
+        )
     };
     let mut strip = Strip::new(grab()?);
     let first = strip.height();
@@ -228,7 +235,10 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
     let view = crate::native::app_view();
     let host = view.host();
     let frame = strip.frame(bounds, prefs.scroll_pause)?;
-    host.set_params(frame.as_object().unwrap().clone());
+    let Some(params) = frame.as_object() else {
+        bail!("长截图预览参数格式无效");
+    };
+    host.set_params(params.clone());
     view.load(crate::native::frontend(include_str!(concat!(
         env!("OUT_DIR"),
         "/Preview.js"

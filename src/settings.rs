@@ -34,11 +34,12 @@ fn parameters(
         "defaults": Settings::default(),
         "logo": logo,
         "tray": tray,
+        "platform": crate::platform::current_status(tray),
         "version": env!("CARGO_PKG_VERSION")
     })
     .as_object()
-    .unwrap()
-    .clone()
+    .cloned()
+    .unwrap_or_default()
 }
 
 fn connect() -> Result<zbus::blocking::Connection> {
@@ -62,7 +63,16 @@ fn start_worker(host: &HostChannel, initial: Settings) {
             if connection.is_none() {
                 connection = Some(connect()?);
             }
-            shortcuts::apply(connection.as_ref().unwrap(), settings)
+            let Some(connection) = connection.as_ref() else {
+                return Err(anyhow::anyhow!("快捷键 D-Bus 连接未建立"));
+            };
+            let provider =
+                crate::platform::linux_shortcuts::KdeGlobalShortcuts::new(connection.clone());
+            let bindings = shortcuts::bindings(settings)?;
+            use crate::platform::sdk::ShortcutProvider;
+            provider
+                .register(&bindings)
+                .map_err(|error| anyhow::anyhow!(error.to_string()))
         };
         let mut report = |settings: &Settings| match apply(settings) {
             Ok(()) => String::new(),
@@ -172,7 +182,11 @@ pub fn run(background: bool) -> Result<()> {
         return Ok(());
     }
     let _hold = app.hold();
-    let tray = tray::spawn().map_err(|error| eprintln!("{error:#}")).ok();
+    use crate::platform::sdk::TrayProvider;
+    let tray = crate::platform::linux_tray::StatusNotifierTray
+        .start()
+        .map_err(|error| eprintln!("{error}"))
+        .ok();
     let window = gtk::Window::builder()
         .title("NuxShot 控制中心")
         .icon_name("nuxshot")
