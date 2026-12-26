@@ -36,6 +36,8 @@ use windows_sys::{
 const TRAY: u32 = WM_APP + 100;
 const REQUEST: u32 = WM_APP + 101;
 const PRESENT: u32 = WM_APP + 102;
+const NIN_KEYSELECT: u32 = NIN_SELECT | NINF_KEY;
+const TRAY_CLASS: *const u16 = w!("NuxShot.Tray");
 const FIRST: i32 = 0x4e00;
 const TITLE: &str = "NuxShot 控制中心";
 const OWNER: &str = "NuxShot.Control.0.6";
@@ -147,6 +149,16 @@ impl ShortcutProvider for WindowsShortcuts {
 
 pub struct WindowsTray;
 struct Tray(usize);
+
+unsafe extern "system" fn tray_window_proc(
+    window: HWND,
+    message: u32,
+    param: usize,
+    data: isize,
+) -> isize {
+    unsafe { DefWindowProcW(window, message, param, data) }
+}
+
 impl Drop for Tray {
     fn drop(&mut self) {
         unsafe {
@@ -171,9 +183,16 @@ impl TrayProvider for WindowsTray {
     fn start(&self) -> Result<Box<dyn std::any::Any + Send>, PlatformError> {
         unsafe {
             let instance = GetModuleHandleW(null());
+            let class = WNDCLASSW {
+                hInstance: instance,
+                lpfnWndProc: Some(tray_window_proc),
+                lpszClassName: TRAY_CLASS,
+                ..Default::default()
+            };
+            RegisterClassW(&class);
             let window = CreateWindowExW(
-                0,
-                w!("STATIC"),
+                WS_EX_TOOLWINDOW,
+                TRAY_CLASS,
                 wide(OWNER).as_ptr(),
                 WS_POPUP,
                 0,
@@ -207,6 +226,16 @@ impl TrayProvider for WindowsTray {
             if Shell_NotifyIconW(NIM_ADD, &info) == 0 {
                 return Err(PlatformError::Unavailable("通知区域不可用".into()));
             }
+            let version = NOTIFYICONDATAW {
+                cbSize: size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: window,
+                uID: 1,
+                Anonymous: NOTIFYICONDATAW_0 {
+                    uVersion: NOTIFYICON_VERSION_4,
+                },
+                ..Default::default()
+            };
+            Shell_NotifyIconW(NIM_SETVERSION, &version);
             Ok(Box::new(tray))
         }
     }
@@ -247,7 +276,7 @@ enum TrayAction {
 
 fn tray_action(message: u32, capture_on_left_click: bool) -> Option<TrayAction> {
     match message {
-        WM_LBUTTONUP => Some(if capture_on_left_click {
+        WM_LBUTTONUP | NIN_SELECT | NIN_KEYSELECT => Some(if capture_on_left_click {
             TrayAction::Capture
         } else {
             TrayAction::Open
@@ -544,6 +573,8 @@ mod tests {
     fn tray_clicks_restore_or_capture_and_context_opens_menu() {
         assert_eq!(tray_action(WM_LBUTTONUP, false), Some(TrayAction::Open));
         assert_eq!(tray_action(WM_LBUTTONUP, true), Some(TrayAction::Capture));
+        assert_eq!(tray_action(NIN_SELECT, false), Some(TrayAction::Open));
+        assert_eq!(tray_action(NIN_KEYSELECT, true), Some(TrayAction::Capture));
         assert_eq!(tray_action(WM_LBUTTONDBLCLK, true), Some(TrayAction::Open));
         assert_eq!(tray_action(WM_RBUTTONUP, false), Some(TrayAction::Menu));
         assert_eq!(tray_action(WM_CONTEXTMENU, false), Some(TrayAction::Menu));

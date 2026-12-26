@@ -27,10 +27,17 @@ VIAddVersionKey "LegalCopyright" "See LICENSE"
 !insertmacro MUI_LANGUAGE "English"
 
 Function .onInit
+    ExecWait '"$SYSDIR\taskkill.exe" /F /T /IM nuxshot.exe'
+    Sleep 300
     ${IfNot} ${RunningX64}
         MessageBox MB_OK|MB_ICONSTOP "NuxShot requires 64-bit Windows." /SD IDOK
         Abort
     ${EndIf}
+FunctionEnd
+
+Function un.onInit
+    ExecWait '"$SYSDIR\taskkill.exe" /F /T /IM nuxshot.exe'
+    Sleep 300
 FunctionEnd
 
 Section "NuxShot"
