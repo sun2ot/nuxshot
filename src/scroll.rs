@@ -228,11 +228,24 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
             &frame.pixels.rgba,
         )
     };
+    let background_frame = capture_service
+        .execute(platform::host::CaptureAction::Area(platform::core::Rect {
+            x: s.bounds.x,
+            y: s.bounds.y,
+            w: s.bounds.w,
+            h: s.bounds.h,
+        }))
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let background = Image::from_bytes(
+        background_frame.pixels.width as i32,
+        background_frame.pixels.height as i32,
+        &background_frame.pixels.rgba,
+    )?;
     let mut strip = Strip::new(grab()?);
     let first = strip.height();
     use nsh_platform_linux::gtk4::glib::object::ObjectType;
     let prefs = crate::preferences::current();
-    let mut bounds = preview_bounds(s.bounds, r);
+    let bounds = preview_bounds(s.bounds, r);
     // Keep the overlay on the captured monitor so the dimmed context and
     // selection frame remain visible while scrolling. Full-screen input is
     // handled by the overlay regardless of where the preview card is placed.
@@ -252,7 +265,7 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
         env!("OUT_DIR"),
         "/Preview.js"
     ))));
-    let win = Window::preview(display, view.widget().as_ptr().cast(), r)?;
+    let win = Window::preview(display, view.widget().as_ptr().cast(), r, background)?;
     let show = || {
         win.place(
             display,

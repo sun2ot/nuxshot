@@ -134,6 +134,13 @@ extern "C" fn draw(_: Raw, cr: Raw, w: i32, h: i32, data: Raw) {
         c.rounded(rect(0.5, 0.5, w as f64 - 1., h as f64 - 1.), 0.);
         c.stroke(1.);
     } else if s.role == Role::Progress {
+        c.image(
+            &e.image,
+            0.,
+            0.,
+            w as f64 / e.image.w.max(1) as f64,
+            h as f64 / e.image.h.max(1) as f64,
+        );
         c.block(rect(0., 0., w as f64, h as f64), 0., 0x06101e, 0.44);
         if let Some(selection) = s.selection {
             c.color(0x51eed1, 1.);
@@ -226,10 +233,15 @@ impl Window {
     pub fn new(screen: &Screen, image: Image, role: Role) -> Self {
         Self::build(screen, image, role, None, None)
     }
-    pub fn preview(screen: &Screen, widget: Raw, selection: Rect) -> Result<Self> {
+    pub fn preview(
+        screen: &Screen,
+        widget: Raw,
+        selection: Rect,
+        background: Image,
+    ) -> Result<Self> {
         Ok(Self::build(
             screen,
-            Image::new(1, 1)?,
+            background,
             Role::Progress,
             Some(widget),
             Some(selection),
@@ -414,7 +426,8 @@ impl Window {
         popover.connect_closed(move |_| {
             let _ = sender.send(None);
         });
-        let area = unsafe { from_glib_borrow::<_, gtk::Widget>(self.area.cast()) };
+        let area =
+            unsafe { from_glib_borrow::<_, gtk::Widget>(self.area.cast::<gtk::ffi::GtkWidget>()) };
         popover.set_parent(&*area);
         let pointer = self.state.pointer.get();
         popover.set_pointing_to(Some(&gtk::gdk::Rectangle::new(
