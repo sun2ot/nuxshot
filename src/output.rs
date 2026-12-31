@@ -7,13 +7,44 @@ use std::{
 };
 use tempfile::{Builder, NamedTempFile};
 
+fn desktop_notify(message: &str) {
+    let services = match crate::platform::host::PlatformServices::linux_shared() {
+        Ok(services) => services,
+        Err(error) => {
+            eprintln!("NuxShot: desktop feedback unavailable: {error}");
+            return;
+        }
+    };
+    if let Err(error) = services.notify("NuxShot", message) {
+        eprintln!("NuxShot: notification failed: {error}");
+    }
+}
+
+fn sound(sound: &str) {
+    let services = match crate::platform::host::PlatformServices::linux_shared() {
+        Ok(services) => services,
+        Err(error) => {
+            eprintln!("NuxShot: desktop feedback unavailable: {error}");
+            return;
+        }
+    };
+    if let Err(error) = services.play_sound(sound) {
+        eprintln!("NuxShot: notification sound failed: {error}");
+    }
+}
 pub fn notify(message: &str) {
-    let _ = crate::platform::host::PlatformServices::linux_shared()
-        .and_then(|services| services.notify("NuxShot", message));
+    desktop_notify(message);
+    if crate::preferences::current().sounds {
+        sound("error");
+    }
 }
 pub fn success(message: &str) {
-    if crate::preferences::current().notifications {
-        notify(message);
+    let preferences = crate::preferences::current();
+    if preferences.notifications {
+        desktop_notify(message);
+    }
+    if preferences.sounds {
+        sound("success");
     }
 }
 pub fn directory() -> Result<PathBuf> {

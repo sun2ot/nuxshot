@@ -1,11 +1,11 @@
 //! Native Shell owns the frozen desktop texture. GTK overlays a transparent
 //! input and annotation surface so moving the pointer never re-uploads it.
-use crate::graphics::{Image, Raw};
+use crate::graphics::Image;
 use nsh_core::{
     element::{AnyValue, ImageSrc, NoEvent, PropError, PropSpec, Root, TsTypes},
     prelude::*,
 };
-use nsh_platform_linux::{App, AppView, gtk4::glib::object::ObjectType};
+use nsh_platform_linux::{App, AppView};
 use std::{rc::Rc, sync::Arc};
 
 #[derive(Clone)]
@@ -67,8 +67,8 @@ impl Background {
         app.load(App::Rust(root));
         Self(app)
     }
-    pub fn widget(&self) -> Raw {
-        self.0.widget().as_ptr().cast()
+    pub fn widget(&self) -> gtk::Widget {
+        self.0.widget()
     }
 }
 
@@ -212,8 +212,8 @@ impl Toolbar {
             last: Cell::new(None),
         }
     }
-    pub fn widget(&self) -> Raw {
-        self.view.widget().as_ptr().cast()
+    pub fn widget(&self) -> gtk::Widget {
+        self.view.widget()
     }
     pub fn action(&self) -> Option<Action> {
         self.input.try_recv().ok()

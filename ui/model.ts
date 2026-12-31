@@ -7,6 +7,7 @@
 export type Preferences = {
   directory: string;
   notifications: boolean;
+  sounds: boolean;
   auto_save: boolean;
   tray_capture: boolean;
   delay: number;

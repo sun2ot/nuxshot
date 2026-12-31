@@ -23,6 +23,7 @@ fn frame(path: &Path, source: &str) -> Result<CapturedFrame, PlatformError> {
         origin: Point::default(),
         scale: 1.,
         source: source.into(),
+        damage: None,
     })
 }
 fn shell_quote(value: &str) -> String {
@@ -265,6 +266,13 @@ impl DesktopServices for MacOsDesktop {
             .success()
             .then_some(())
             .ok_or_else(|| PlatformError::Unavailable("通知失败".into()))
+    }
+    fn play_sound(&self, _sound: &str) -> Result<(), PlatformError> {
+        Command::new("afplay")
+            .arg("/System/Library/Sounds/Glass.aiff")
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| PlatformError::Unavailable(error.to_string()))
     }
     fn open_path(&self, path: &Path) -> Result<(), PlatformError> {
         let status = Command::new("open")

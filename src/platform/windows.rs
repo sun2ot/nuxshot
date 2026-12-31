@@ -98,6 +98,7 @@ fn frame(path: &Path, source: &str) -> Result<CapturedFrame, PlatformError> {
         origin: super::core::Point::default(),
         scale: 1.,
         source: source.into(),
+        damage: None,
     })
 }
 pub struct WindowsCapture;
@@ -178,6 +179,7 @@ impl CaptureProvider for WindowsCapture {
             },
             scale: 1.,
             source: "windows/gdi".into(),
+            damage: None,
         })
     }
 }
@@ -233,6 +235,9 @@ impl DesktopServices for WindowsDesktop {
                 ))
             })
         })
+    }
+    fn play_sound(&self, _sound: &str) -> Result<(), PlatformError> {
+        powershell_status("Add-Type -AssemblyName System.Console; [Console]::Beep(880,120)")
     }
     fn open_path(&self, path: &Path) -> Result<(), PlatformError> {
         Command::new("explorer.exe")

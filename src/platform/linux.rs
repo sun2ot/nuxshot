@@ -3,7 +3,8 @@ use super::{
     linux_capture::detect_wayland_protocols,
 };
 use serde_json::{Value, json};
-use std::env;
+use std::{env, process::Command};
+use zbus::{Connection, Proxy};
 
 pub fn detect_session(
     wayland_display: bool,
@@ -37,7 +38,7 @@ pub fn current_status(tray: bool) -> Value {
     let (session_name, capture, backend, caps) = match session {
         SessionKind::Wayland if !sandboxed && wayland_caps.can_capture() => (
             "Wayland",
-            "Wayland Registry 直采 / Portal 回退",
+            "Wayland protocol detected; grim/KWin bridge / Portal fallback",
             "linux-wayland",
             wayland_caps.backend_caps(),
         ),
@@ -68,14 +69,20 @@ pub fn current_status(tray: bool) -> Value {
         "session": session_name,
         "capture": capture,
         "capture_backend": backend,
+        "capture_backend_reason": capture,
         "backend_caps": caps.bits(),
         "wayland_protocols": {
             "ext_image_copy_capture": wayland_caps.ext_image_copy_capture,
             "wlr_screencopy": wayland_caps.wlr_screencopy,
+            "xx_hotkey": wayland_caps.hotkeys,
             "wl_output": wayland_caps.outputs
         },
         "desktop": desktop,
-        "shortcuts": "portal Global Shortcuts / KDE KGlobalAccel（自动选择）",
+        "shortcuts": "Portal GlobalShortcuts → Wayland xx-hotkey-v1 → KDE KGlobalAccel",
+        "shortcut_config_bridge": "nuxshot shortcut-snippet niri|hyprland",
+        "shortcut_registration": "diagnose 只探测后端，不注册快捷键",
+        "shortcut_health": "NotStarted",
+        "notifications": notification_backend(),
         "tray": if tray { "StatusNotifierItem" } else { "未检测到托盘" },
         "architecture": "Host + provider adapters"
         ,"capabilities": [
@@ -83,6 +90,29 @@ pub fn current_status(tray: bool) -> Value {
             "global-shortcuts", "notifications", "tray", "filesystem"
         ]
     })
+}
+
+fn notification_backend() -> String {
+    let dbus_owner = zbus::block_on(async {
+        let connection = Connection::session().await?;
+        let proxy = Proxy::new(
+            &connection,
+            "org.freedesktop.DBus",
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+        )
+        .await?;
+        proxy
+            .call::<_, _, bool>("NameHasOwner", &("org.freedesktop.Notifications",))
+            .await
+    });
+    if matches!(dbus_owner, Ok(true)) {
+        return "org.freedesktop.Notifications D-Bus owner".into();
+    }
+    if Command::new("notify-send").arg("--help").output().is_ok() {
+        return "notify-send fallback（未检测到 D-Bus notification daemon）".into();
+    }
+    "通知不可用（未检测到 D-Bus daemon 和 notify-send）".into()
 }
 
 fn is_kde_session() -> bool {

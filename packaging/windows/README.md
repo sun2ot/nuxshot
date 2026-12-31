@@ -1,17 +1,30 @@
-# Windows x64
+# Windows packaging
 
-Run the following from the repository root in PowerShell 7.4+ with Rust MSVC,
-Windows SDK, Inkscape, ImageMagick, Python 3 and NSIS 3 on the build machine.
+The supported build targets are `x86_64-pc-windows-msvc` and
+`aarch64-pc-windows-msvc`.
 
-    ./packaging/windows/build.ps1
+## MSIX
 
-The per-user installer is written to `dist`. Launch NuxShot from the Start menu
-on Windows 10/11. Drag to select or use Ctrl+A for the full desktop. Enter or
-double-click copies the selection, Ctrl+S saves a PNG, and Esc cancels.
+Run this from PowerShell 7.4+ with the Windows SDK and either Inkscape or
+ImageMagick installed.
 
-    nuxshot.exe capture [output.png]
-    nuxshot.exe full [output.png]
-    nuxshot.exe window [output.png]
+```powershell
+./packaging/windows/build-msix.ps1 -Target x86_64-pc-windows-msvc
+./packaging/windows/build-msix.ps1 -Target aarch64-pc-windows-msvc
+```
 
-The host uses Windows PowerShell and Windows Forms. Without a destination,
-the full and window commands copy the screenshot to the clipboard.
+The result is an unsigned MSIX in `dist`. The package contains the executable,
+license and third-party license inventory. Signing is a release-environment
+step because the certificate is deployment-specific.
+
+## NSIS
+
+The x64 installer remains available when NSIS is installed.
+
+```powershell
+./packaging/windows/build.ps1 -Target x86_64-pc-windows-msvc
+```
+
+Windows ARM64 currently ships through MSIX and a portable binary archive. The
+NSIS script still uses the x64 shell integration and therefore is intentionally
+restricted to x64.

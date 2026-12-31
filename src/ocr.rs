@@ -160,7 +160,11 @@ fn download_asset(
         file.flush().context("刷新模型文件失败")?;
         file.sync_all().context("同步模型文件失败")?;
         if let Some(expected) = asset.sha256 {
-            let actual = format!("{:x}", hasher.finalize());
+            let actual = hasher
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
             ensure!(
                 actual == expected,
                 "模型校验失败，期望 {expected}，实际 {actual}"

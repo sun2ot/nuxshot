@@ -4,7 +4,7 @@
 
 use super::core::{
     CaptureRequest, CapturedFrame, DisplayInfo, PixelBuffer, PlatformError, ShortcutBinding,
-    UserPaths,
+    ShortcutRegistration, UserPaths,
 };
 use std::{path::Path, time::Duration};
 
@@ -21,7 +21,21 @@ pub trait ClipboardProvider: Send + Sync {
 }
 pub trait ShortcutProvider: Send + Sync {
     fn id(&self) -> &'static str;
+    fn detected_backend(&self) -> &'static str {
+        self.id()
+    }
     fn register(&self, bindings: &[ShortcutBinding]) -> Result<(), PlatformError>;
+    fn register_with_status(
+        &self,
+        bindings: &[ShortcutBinding],
+    ) -> Result<ShortcutRegistration, PlatformError> {
+        self.register(bindings)?;
+        Ok(ShortcutRegistration::new(
+            self.detected_backend(),
+            self.id(),
+            bindings.len(),
+        ))
+    }
     fn unregister(&self) -> Result<(), PlatformError> {
         Ok(())
     }
@@ -29,6 +43,9 @@ pub trait ShortcutProvider: Send + Sync {
 pub trait DesktopServices: Send + Sync {
     fn paths(&self) -> Result<UserPaths, PlatformError>;
     fn notify(&self, title: &str, body: &str) -> Result<(), PlatformError>;
+    fn play_sound(&self, _sound: &str) -> Result<(), PlatformError> {
+        Err(PlatformError::Unsupported("desktop feedback sound"))
+    }
     fn open_path(&self, path: &Path) -> Result<(), PlatformError>;
 }
 

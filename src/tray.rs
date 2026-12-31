@@ -21,7 +21,7 @@ fn item(name: &str, icon: &str, command: &'static str) -> MenuItem<Tray> {
     StandardItem {
         label: name.into(),
         icon_name: icon.into(),
-        activate: Box::new(move |_| launch(command)),
+        activate: Box::new(move |_, _| launch(command)),
         ..Default::default()
     }
     .into()
@@ -98,7 +98,7 @@ impl ksni::Tray for Tray {
     fn icon_pixmap(&self) -> Vec<ksni::Icon> {
         self.pixmaps.clone()
     }
-    fn activate(&mut self, _: i32, _: i32) {
+    fn activate(&mut self, _: i32, _: i32, _: Option<String>) {
         launch(
             if crate::shortcuts::Settings::load()
                 .unwrap_or_default()
@@ -111,7 +111,7 @@ impl ksni::Tray for Tray {
             },
         )
     }
-    fn secondary_activate(&mut self, _: i32, _: i32) {
+    fn secondary_activate(&mut self, _: i32, _: i32, _: Option<String>) {
         launch("capture")
     }
     fn menu(&self) -> Vec<MenuItem<Self>> {
@@ -129,7 +129,7 @@ impl ksni::Tray for Tray {
             StandardItem {
                 label: "退出托盘".into(),
                 icon_name: "application-exit".into(),
-                activate: Box::new(|_| std::process::exit(0)),
+                activate: Box::new(|_, _| std::process::exit(0)),
                 ..Default::default()
             }
             .into(),

@@ -2,22 +2,55 @@ name: ci
 
 on:
   push:
+    branches: ['**']
+    tags: ['v*']
   pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 jobs:
-  linux:
+  isolated-wayland:
+    name: Isolated Wayland protocol smoke
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install isolated compositor tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y dbus-daemon weston wayland-utils libglib2.0-bin python3-gi
+      - name: Run private Weston session
+        run: scripts/run-isolated-compositor.sh --compositor weston --scenario protocols
+      - name: Run private desktop D-Bus contract smoke
+        run: scripts/test-desktop-bus.sh
+      - name: Record acceptance environment
+        run: scripts/record-acceptance-environment.sh "$RUNNER_TEMP/nuxshot-acceptance-manifest.json"
+      - name: Upload acceptance manifest
+        uses: actions/upload-artifact@v4
+        with:
+          name: isolated-wayland-acceptance-manifest
+          path: ${{ runner.temp }}/nuxshot-acceptance-manifest.json
+          if-no-files-found: error
+
+  check:
+    name: Check and test
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.ci-cargo-target
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.101.0
         with:
           components: rustfmt
+      - name: Static architecture and release guards
+        run: |
+          scripts/guard-pipewire-contract.sh
+          scripts/guard-ci-contract.sh
       - name: Install Linux development libraries
         run: |
           sudo apt-get update
-          sudo apt-get install -y pkg-config libgtk-4-dev libgraphene-1.0-dev libx11-dev desktop-file-utils meson ninja-build libwayland-dev wayland-protocols gobject-introspection libgirepository1.0-dev valac clang lld
-          # Ubuntu 24.04 ships GTK3 layer-shell, but not the GTK4 package.
-          # Build the maintained GTK4 library so the FFI link is reproducible.
+          sudo apt-get install -y pkg-config libgtk-4-dev libgraphene-1.0-dev libx11-dev libpipewire-0.3-dev desktop-file-utils meson ninja-build libwayland-dev wayland-protocols gobject-introspection libgirepository1.0-dev valac clang lld python3 weston wayland-utils dbus-daemon python3-gi
           git clone --depth=1 https://github.com/wmww/gtk4-layer-shell.git "$RUNNER_TEMP/gtk4-layer-shell"
           meson setup "$RUNNER_TEMP/gtk4-layer-shell/build" "$RUNNER_TEMP/gtk4-layer-shell" \
             -Dexamples=false -Dtests=false -Dsmoke-tests=false --prefix=/usr
@@ -26,59 +59,258 @@ jobs:
           sudo ldconfig
       - name: Rust format
         run: cargo fmt --all -- --check
+      - name: Rust check
+        run: cargo check --locked
       - name: Rust tests
-        shell: bash
-        run: |
-          set -o pipefail
-          cargo test --locked 2>&1 | tee "$RUNNER_TEMP/cargo-test.log"
-      - name: Publish Rust test diagnostics
-        if: ${{ failure() }}
-        shell: bash
-        run: |
-          {
-            echo '### Linux Rust test diagnostics'
-            echo '```text'
-            tail -n 240 "$RUNNER_TEMP/cargo-test.log"
-            echo '```'
-          } >> "$GITHUB_STEP_SUMMARY"
-      - name: Release build
-        # The optimized binary has a large GTK/NSH dependency graph. LLD
-        # avoids the GNU ld memory spike that previously terminated this step
-        # with exit code 101 after several minutes of linking.
-        env:
-          RUSTFLAGS: -C link-arg=-fuse-ld=lld
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
-          CARGO_PROFILE_RELEASE_LTO: "false"
-        run: cargo build --locked --release --bin nuxshot
-      - name: Validate desktop entry
-        run: desktop-file-validate packaging/nuxshot.desktop
+        run: cargo test --locked
+      - name: Build Linux smoke binary
+        run: cargo build --locked --quiet
+      - name: Portal ScreenCast response smoke
+        run: scripts/run-isolated-compositor.sh --compositor weston --scenario screencast --binary "$CARGO_TARGET_DIR/debug/nuxshot" --mock-desktop-bus
       - name: Type-check TSX
         run: |
           npm_config_cache="$RUNNER_TEMP/npm-cache" npx --yes --package typescript tsc --noEmit \
             --jsx preserve --skipLibCheck --moduleResolution bundler --module esnext --target es2020 \
             tests/tsx-shim.d.ts ui/model.ts ui/App.tsx ui/Preview.tsx
+      - name: Validate desktop entry
+        run: desktop-file-validate packaging/nuxshot.desktop
+      - name: Remove CI-only build outputs
+        if: always()
+        run: python3 -c 'from pathlib import Path; import shutil; shutil.rmtree(Path(".ci-cargo-target"), ignore_errors=True)'
 
-  manifests:
-    name: Platform manifest (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+  linux-packages:
+    name: Linux packages (${{ matrix.arch }})
+    needs: check
     strategy:
+      fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            target: x86_64-pc-windows-msvc
-            packaging_dir: windows
-          - os: macos-latest
-            target: aarch64-apple-darwin
-            packaging_dir: macos
+          - runner: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+            arch: x86_64
+            appimage_asset: x86_64
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            arch: arm64
+            appimage_asset: aarch64
+    runs-on: ${{ matrix.runner }}
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.ci-cargo-target
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@1.101.0
         with:
           targets: ${{ matrix.target }}
-      - name: Validate Cargo target metadata
-        run: cargo metadata --locked --no-deps --format-version 1 --filter-platform ${{ matrix.target }}
-      - name: Cross-target compile
-        run: cargo check --locked --target ${{ matrix.target }}
-      - name: Validate packaging manifest
-        shell: bash
-        run: test -f packaging/${{ matrix.packaging_dir }}/README.md
+      - name: Install Linux development and packaging tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libgtk-4-dev libgraphene-1.0-dev libx11-dev libpipewire-0.3-dev desktop-file-utils meson ninja-build libwayland-dev wayland-protocols gobject-introspection libgirepository1.0-dev valac clang lld python3 rpm dpkg-dev curl file unzip libarchive-tools zstd
+          git clone --depth=1 https://github.com/wmww/gtk4-layer-shell.git "$RUNNER_TEMP/gtk4-layer-shell"
+          meson setup "$RUNNER_TEMP/gtk4-layer-shell/build" "$RUNNER_TEMP/gtk4-layer-shell" \
+            -Dexamples=false -Dtests=false -Dsmoke-tests=false --prefix=/usr
+          meson compile -C "$RUNNER_TEMP/gtk4-layer-shell/build"
+          sudo meson install -C "$RUNNER_TEMP/gtk4-layer-shell/build"
+          sudo ldconfig
+      - name: Install AppImage tooling
+        env:
+          APPIMAGE_ARCH: ${{ matrix.appimage_asset }}
+          LINUXDEPLOY_GTK_REF: 87d45fbe85bfcb31d885c4c66baba34b26443997
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          curl --fail --location --retry 3 \
+            "https://github.com/linuxdeploy/linuxdeploy/releases/latest/download/linuxdeploy-${APPIMAGE_ARCH}.AppImage" \
+            --output "$HOME/.local/bin/linuxdeploy"
+          curl --fail --location --retry 3 \
+            "https://raw.githubusercontent.com/linuxdeploy/linuxdeploy-plugin-gtk/${LINUXDEPLOY_GTK_REF}/linuxdeploy-plugin-gtk.sh" \
+            --output "$HOME/.local/bin/linuxdeploy-plugin-gtk.sh"
+          chmod +x "$HOME/.local/bin/linuxdeploy" "$HOME/.local/bin/linuxdeploy-plugin-gtk.sh"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Build Linux binary
+        run: |
+          bash scripts/cargo.sh build --release --locked --target "${{ matrix.target }}"
+          install -Dm755 "$CARGO_TARGET_DIR/${{ matrix.target }}/release/nuxshot" dist/.nuxshot-bin
+      - name: Generate third-party license inventory
+        run: |
+          bash scripts/cargo.sh metadata --offline --locked --format-version 1 \
+            --filter-platform "${{ matrix.target }}" | python3 scripts/licenses.py > .ci-third-party-licenses.txt
+      - name: Build deb, rpm and AppImage
+        env:
+          APPIMAGE_EXTRACT_AND_RUN: '1'
+        run: |
+          bash scripts/build-linux-packages.sh \
+            --target "${{ matrix.target }}" \
+            --format deb,rpm,appimage \
+            --binary "$GITHUB_WORKSPACE/dist/.nuxshot-bin" \
+            --third-party .ci-third-party-licenses.txt
+      - name: Build Arch package in base-devel or portable arm64 mode
+        env:
+          NUXSHOT_TARGET: ${{ matrix.target }}
+          NUXSHOT_BINARY: /workspace/dist/.nuxshot-bin
+        run: |
+          if [[ '${{ matrix.arch }}' == 'arm64' ]]; then
+            bash scripts/build-linux-packages.sh \
+              --target "$NUXSHOT_TARGET" \
+              --format arch \
+              --arch-package-mode portable \
+              --binary dist/.nuxshot-bin \
+              --third-party .ci-third-party-licenses.txt
+          else
+            docker run --rm \
+              -e NUXSHOT_TARGET \
+              -e NUXSHOT_BINARY \
+              -v "$GITHUB_WORKSPACE:/workspace" \
+              -w /workspace \
+              archlinux:base-devel \
+              bash -lc 'pacman -Sy --noconfirm python >/dev/null && useradd --create-home builder && chown builder:builder /workspace/dist && su builder -s /bin/bash -c "cd /workspace && bash scripts/build-linux-packages.sh --target $NUXSHOT_TARGET --format arch --binary /workspace/dist/.nuxshot-bin --third-party .ci-third-party-licenses.txt"'
+          fi
+          sudo rm -f dist/.nuxshot-bin
+      - name: Validate Linux artifacts
+        run: |
+          find dist -maxdepth 1 -type f ! -name '*.sha256' -print0 | while IFS= read -r -d '' artifact; do
+            bash scripts/validate-artifact.sh "$artifact"
+          done
+      - name: Upload Linux artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+      - name: Remove CI-only files
+        if: always()
+        run: python3 -c 'from pathlib import Path; import shutil; Path(".ci-third-party-licenses.txt").unlink(missing_ok=True); shutil.rmtree(Path(".ci-cargo-target"), ignore_errors=True)'
+
+  windows-build:
+    name: Windows (${{ matrix.arch }})
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            arch: x64
+          - target: aarch64-pc-windows-msvc
+            arch: arm64
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          targets: ${{ matrix.target }}
+      - name: Install Windows packaging tools
+        run: choco install imagemagick.app inkscape nsis --no-progress --yes
+      - name: Build MSIX and portable archive
+        shell: pwsh
+        run: ./packaging/windows/build-msix.ps1 -Target '${{ matrix.target }}'
+      - name: Build x64 NSIS installer
+        if: matrix.arch == 'x64'
+        shell: pwsh
+        run: ./packaging/windows/build.ps1 -Target '${{ matrix.target }}'
+      - name: Validate Windows hashes and archives
+        shell: pwsh
+        run: |
+          $artifacts = Get-ChildItem dist -File | Where-Object { $_.Name -notlike '*.sha256' }
+          if ($artifacts.Count -eq 0) { throw 'No Windows artifacts were produced.' }
+          foreach ($artifact in $artifacts) {
+            $hashFile = "$($artifact.FullName).sha256"
+            if (!(Test-Path $hashFile)) { throw "Missing SHA-256 file for $($artifact.Name)" }
+            $expected = ((Get-Content $hashFile -Raw) -split '\s+')[0].ToLowerInvariant()
+            $actual = (Get-FileHash $artifact.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($expected -ne $actual) { throw "SHA-256 mismatch for $($artifact.Name)" }
+            if ($artifact.Extension -eq '.zip') {
+              Add-Type -AssemblyName System.IO.Compression.FileSystem
+              $archive = [System.IO.Compression.ZipFile]::OpenRead($artifact.FullName)
+              if ($archive.Entries.Count -eq 0) { throw "Empty archive $($artifact.Name)" }
+              $archive.Dispose()
+            }
+          }
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-${{ matrix.arch }}
+          path: dist/*
+          if-no-files-found: error
+
+  macos-build:
+    name: macOS (${{ matrix.arch }})
+    needs: check
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch: arm64
+          - target: x86_64-apple-darwin
+            arch: x86_64
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@1.101.0
+        with:
+          targets: ${{ matrix.target }}
+      - name: Build app and archive
+        run: bash packaging/macos/build-app.sh '${{ matrix.target }}'
+      - name: Validate macOS archive
+        run: |
+          for artifact in dist/*.zip; do
+            bash scripts/validate-artifact.sh "$artifact"
+          done
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-${{ matrix.arch }}
+          path: |
+            dist/*.zip
+            dist/*.zip.sha256
+          if-no-files-found: error
+
+  verify-assets:
+    name: Verify all 15 release artifacts
+    needs: [isolated-wayland, linux-packages, windows-build, macos-build]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '{linux,macos,windows}-*'
+          path: release-assets
+      - name: Check completeness, names, contents and hashes
+        run: |
+          set -euo pipefail
+          mkdir release
+          while IFS= read -r -d '' asset; do
+            [[ ! -e "release/$(basename "$asset")" ]] || { echo "Duplicate $asset"; exit 1; }
+            cp "$asset" release/
+          done < <(find release-assets -type f -print0)
+          version="$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["package"]["version"])')"
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then [[ "$GITHUB_REF_NAME" == "v$version" ]]; fi
+          bash scripts/validate-release-assets.sh release "$version"
+          for file in release/*.msix release/*.zip; do bash scripts/validate-artifact.sh "$file"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: verified-release
+          path: release/*
+          if-no-files-found: error
+
+  release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: verify-assets
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: verified-release
+          path: release
+      - run: bash scripts/validate-release-assets.sh release "$GITHUB_REF_NAME"
+      - name: Create or update GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" release/* --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" release/* --generate-notes --title "$GITHUB_REF_NAME"
+          fi

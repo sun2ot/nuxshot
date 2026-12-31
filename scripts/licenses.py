@@ -51,18 +51,30 @@ def main():
     packages = runtime_packages(json.load(sys.stdin))
     roots = {p["name"]: Path(p["manifest_path"]).parent for p in packages}
     texts = {}
+    missing = []
     print("NuxShot third-party licenses and notices\n")
     for package in packages:
         references = []
         for path in license_files(package, roots):
+            if not path.is_file():
+                missing.append((package["name"], str(path)))
+                continue
             body = path.read_text(encoding="utf-8").strip()
             if not body:
                 raise ValueError(f"Empty license: {path}")
             index = texts.setdefault(body, len(texts) + 1)
             references.append(f"[{index}]")
-        print(package["name"], package["version"], package["license"] or "", *references)
+        marker = "[SPDX-only: license text not shipped]" if not references else ""
+        print(package["name"], package["version"], package["license"] or "", *references, marker)
     for body, index in texts.items():
         print(f"\n[{index}]\n{body}")
+    if missing:
+        print("\nLicense files not shipped by dependency packages", file=sys.stderr)
+        for package, path in missing:
+            print(f"- {package}: {path}", file=sys.stderr)
+        raise SystemExit(
+            "Add a verified license text under packaging/licenses or provide a package license_file"
+        )
 
 
 if __name__ == "__main__":

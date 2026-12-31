@@ -1,19 +1,45 @@
 #!/usr/bin/env bash
-# Build with the desktop's runtime libraries on a machine without GTK headers.
-set -eo pipefail
+# Run Cargo with the local desktop runtime libraries when GTK development
+# metadata is unavailable. The fallback is Linux-only and target-aware.
+set -euo pipefail
 cd "$(dirname "$0")/.."
 if [[ -f "$HOME/tools/env.sh" ]]; then
+    # shellcheck disable=SC1090
     source "$HOME/tools/env.sh"
 fi
-set -u
-if ! command -v pkg-config >/dev/null || ! pkg-config --exists gtk4 pangocairo; then
-    links="$PWD/target/system-libs"
+
+source scripts/target-info.sh
+target="${NUXSHOT_TARGET:-$(nuxshot_host_target)}"
+target_arg="$(nuxshot_target_from_args "$@" || true)"
+if [[ -n "$target_arg" ]]; then
+    target="$target_arg"
+fi
+
+if [[ "$(nuxshot_target_os "$target")" == linux ]] \
+    && [[ "$(uname -s)" == Linux ]] \
+    && { ! command -v pkg-config >/dev/null 2>&1 || ! pkg-config --exists gtk4 pangocairo; }; then
+    links="${CARGO_TARGET_DIR:-$PWD/target}/system-libs"
     mkdir -p "$links"
+    multiarch="$(nuxshot_deb_multiarch "$target" || true)"
+    libdir=""
+    for candidate in \
+        "${NUXSHOT_LIBRARY_DIR:-}" \
+        "${multiarch:+/usr/lib/$multiarch}" \
+        "/usr/lib"; do
+        if [[ -n "$candidate" && -d "$candidate" ]]; then
+            libdir="$candidate"
+            break
+        fi
+    done
+    if [[ -z "$libdir" ]]; then
+        echo "无法为 $target 找到 GTK 运行库目录" >&2
+        exit 1
+    fi
     bind_library() {
         local key="$1" lib="$2" soname="$3"
-        local path="/usr/lib/x86_64-linux-gnu/lib$lib.so.$soname"
+        local path="$libdir/lib$lib.so.$soname"
         if [[ ! -f "$path" ]]; then
-            echo "Missing $path" >&2
+            echo "缺少 $path。请安装 GTK4、Pango、Cairo 和 Graphene 开发包，或设置 NUXSHOT_LIBRARY_DIR。" >&2
             exit 1
         fi
         ln -sfn "$path" "$links/lib$lib.so"

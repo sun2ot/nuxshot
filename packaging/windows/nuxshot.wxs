@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="NuxShot" Manufacturer="sun2ot" Version="0.6.5" UpgradeCode="6B2E34B5-5130-8191-A8B0-C812CBD42594">
+  <!-- Optional WiX source. The release workflow uses MSIX and NSIS. Keep the
+       version and binary paths supplied by the invoking WiX build. -->
+  <Package Name="NuxShot" Manufacturer="sun2ot" Version="$(var.Version)" UpgradeCode="6B2E34B5-5130-8191-A8B0-C812CBD42594">
     <MediaTemplate EmbedCab="yes" />
     <Feature Id="Main" Title="NuxShot" Level="1">
       <ComponentGroupRef Id="ApplicationFiles" />
@@ -9,7 +11,7 @@
   <Fragment>
     <ComponentGroup Id="ApplicationFiles" Directory="INSTALLFOLDER">
       <Component Id="NuxShotExecutable">
-        <File Source="target\\release\\nuxshot.exe" KeyPath="yes" />
+        <File Source="$(var.Binary)" KeyPath="yes" />
       </Component>
     </ComponentGroup>
   </Fragment>

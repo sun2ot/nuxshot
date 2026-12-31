@@ -82,7 +82,7 @@ fn ocr(image: &Image, language: &str) -> Result<String> {
     let result = engine.RecognizeAsync(&bitmap)?.join()?;
     let mut lines = Vec::new();
     for line in result.Lines()? {
-        lines.push(line.Text()?.to_string());
+        lines.push(line.Text()?.to_string_lossy());
     }
     let text = lines.join("\n");
     ensure!(!text.trim().is_empty(), "选区内未识别到文字");
@@ -126,8 +126,12 @@ fn directory(services: &PlatformServices) -> Result<PathBuf> {
 }
 
 fn success(services: &PlatformServices, message: &str) {
-    if preferences::current().notifications {
+    let preferences = preferences::current();
+    if preferences.notifications {
         let _ = services.notify("NuxShot", message);
+    }
+    if preferences.sounds {
+        let _ = services.play_sound("success");
     }
 }
 

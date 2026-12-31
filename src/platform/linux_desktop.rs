@@ -5,10 +5,12 @@ use super::{
     sdk::DesktopServices,
 };
 use std::{
+    collections::HashMap,
     env,
     path::{Path, PathBuf},
     process::Command,
 };
+use zbus::{Connection, OwnedVariant, Proxy};
 
 pub struct LinuxDesktop;
 
@@ -51,14 +53,83 @@ impl DesktopServices for LinuxDesktop {
     }
 
     fn notify(&self, title: &str, body: &str) -> Result<(), PlatformError> {
-        let mut child = Command::new("notify-send")
-            .args(["-a", title, "-i", "nuxshot", "-t", "2800", title, body])
-            .spawn()
-            .map_err(|error| PlatformError::Unavailable(format!("无法发送桌面通知: {error}")))?;
-        std::thread::spawn(move || {
-            let _ = child.wait();
+        let dbus_result = zbus::block_on(async {
+            let connection = Connection::session().await?;
+            let proxy = Proxy::new(
+                &connection,
+                "org.freedesktop.Notifications",
+                "/org/freedesktop/Notifications",
+                "org.freedesktop.Notifications",
+            )
+            .await?;
+            let hints: HashMap<&str, OwnedVariant> = HashMap::new();
+            let _: u32 = proxy
+                .call(
+                    "Notify",
+                    &(
+                        "NuxShot",
+                        0u32,
+                        "nuxshot",
+                        title,
+                        body,
+                        Vec::<String>::new(),
+                        hints,
+                        2800i32,
+                    ),
+                )
+                .await?;
+            Ok::<(), zbus::Error>(())
         });
-        Ok(())
+        if dbus_result.is_ok() {
+            return Ok(());
+        }
+        let fallback = Command::new("notify-send")
+            .args(["-a", title, "-i", "nuxshot", "-t", "2800", title, body])
+            .output();
+        match fallback {
+            Ok(output) if output.status.success() => Ok(()),
+            Ok(output) => Err(PlatformError::Unavailable(format!(
+                "桌面通知失败，D-Bus: {}; notify-send: {}",
+                dbus_result
+                    .err()
+                    .map(|error| error.to_string())
+                    .unwrap_or_else(|| "unknown error".into()),
+                String::from_utf8_lossy(&output.stderr).trim()
+            ))),
+            Err(error) => Err(PlatformError::Unavailable(format!(
+                "桌面通知失败，D-Bus: {}; 无法启动 notify-send: {error}",
+                dbus_result
+                    .err()
+                    .map(|value| value.to_string())
+                    .unwrap_or_else(|| "unknown error".into())
+            ))),
+        }
+    }
+
+    fn play_sound(&self, sound: &str) -> Result<(), PlatformError> {
+        let sound = match sound {
+            "error" => "bell",
+            "success" => "complete",
+            _ => "message",
+        };
+        if let Ok(status) = Command::new("canberra-gtk-play")
+            .args(["-i", sound, "-V", "0.65"])
+            .status()
+            && status.success()
+        {
+            return Ok(());
+        }
+        let path = format!("/usr/share/sounds/freedesktop/stereo/{sound}.oga");
+        for player in ["pw-play", "paplay", "aplay"] {
+            if let Ok(status) = Command::new(player).arg(&path).status()
+                && status.success()
+            {
+                return Ok(());
+            }
+        }
+        Err(PlatformError::Unavailable(format!(
+            "无法播放桌面提示音: {sound}"
+        )))
     }
 
     fn open_path(&self, path: &Path) -> Result<(), PlatformError> {

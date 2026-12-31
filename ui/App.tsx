@@ -17,11 +17,21 @@ type HostApi = {
   downloadOcrModel(model: string): Promise<OcrModel[]>;
 };
 type OcrModel = { id: string; label: string; hint: string; installed: boolean; enabled: boolean };
+type ShortcutHealthView = {
+  detected_backend?: string;
+  registered_backend?: string | null;
+  backend: string;
+  state: string;
+  detail: string;
+  retry_count?: number;
+  warning?: string;
+};
 type PlatformStatus = {
   session: string;
   desktop?: string;
   capture: string;
   capture_backend?: string;
+  capture_backend_reason?: string;
   shortcuts: string;
   tray: string;
   architecture: string;
@@ -57,6 +67,7 @@ const warning = signal(params.shortcutWarning ?? "");
 const error = signal("");
 const saving = signal(false);
 const busyAction = signal("");
+const shortcutHealth = signal(null as ShortcutHealthView | null);
 // The NSH test shim exposes `signal` as an untyped runtime value. Keep the
 // model signal typed here so callbacks remain checked by the CI TypeScript
 // pass while the production NSH implementation is still used at runtime.
@@ -93,6 +104,26 @@ const api: HostApi = {
 };
 host.on("shortcuts", (value: unknown) => {
   warning.set(typeof value === "string" ? value : String(value));
+});
+host.on("shortcutHealth", (value: unknown) => {
+  if (!value || typeof value !== "object") return;
+  const health = value as Partial<ShortcutHealthView>;
+  if (
+    typeof health.backend === "string" &&
+    typeof health.state === "string" &&
+    typeof health.detail === "string"
+  ) {
+    shortcutHealth.set({
+      backend: health.backend,
+      detected_backend: health.detected_backend,
+      registered_backend: health.registered_backend,
+      state: health.state,
+      detail: health.detail,
+      retry_count: health.retry_count,
+      warning: health.warning,
+    });
+  }
+  warning.set(typeof health.warning === "string" ? health.warning : "");
 });
 host.on("ocrDownload", (value: unknown) => {
   if (!value || typeof value !== "object") return;
@@ -267,6 +298,11 @@ function PlatformCard() {
         <Text class="text-xs font-semibold text-[#4338ca]">
           {platform.capture_backend || "未检测到"}
         </Text>
+        {platform.capture_backend_reason ? (
+          <Text class="text-xs text-[#64748b] mt-1">
+            {platform.capture_backend_reason}
+          </Text>
+        ) : null}
       </View>
     </View>
   );
@@ -291,6 +327,7 @@ function General() {
       </View>
       <Toggle field="auto_save" title="复制图片时同时保存 PNG" />
       <Toggle field="notifications" title="显示保存与识别成功通知" />
+      <Toggle field="sounds" title="播放操作完成提示音" />
       <Toggle field="tray_capture" title="左键点击托盘直接截图" />
       <Choice
         title="延迟截图"
@@ -550,6 +587,19 @@ function App() {
         {warning() ? (
           <View class="rounded-lg border border-[#f5d08a] bg-[#fff9eb] px-3 py-2">
             <Text class="text-xs text-[#a16207]">{warning()}</Text>
+          </View>
+        ) : null}
+        {shortcutHealth() ? (
+          <View class="rounded-lg border border-[#dfe4f2] bg-[#f7f8fd] px-3 py-2">
+            <Text class="text-xs font-semibold text-[#27335a]">
+              快捷键状态：{({ Registered: "监听中", NotStarted: "未启动", Degraded: "重连中", Disconnected: "已断开", Unsupported: "不支持" } as Record<string, string>)[shortcutHealth()!.state] ?? shortcutHealth()!.state} · {shortcutHealth()!.backend}
+            </Text>
+            <Text class="text-xs text-[#5b6685]">
+              {shortcutHealth()!.detail}
+              {shortcutHealth()!.retry_count
+                ? `（重试 ${shortcutHealth()!.retry_count} 次）`
+                : ""}
+            </Text>
           </View>
         ) : null}
         {error() ? (

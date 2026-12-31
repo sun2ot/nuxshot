@@ -167,10 +167,8 @@ impl Strip {
             "滚动期间显示比例发生变化"
         );
         let Some(delta) = displacement(&self.last, &next) else {
-            // Always advance the reference frame. If the user scrolls faster
-            // than one sampling interval, comparing against an old frame can
-            // make the next displacement exceed the match range forever.
-            self.last = next;
+            // A transient overlay or a jump is not a valid stitching anchor.
+            // Advancing here silently removed the missing rows on the next match.
             return Ok(PushResult::Unmatched);
         };
         // A reverse wheel tick must not become the new stitching anchor. If it
@@ -309,18 +307,15 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
         r.h.round(),
     );
     let capture_service = platform::host::CaptureService::linux();
-    let mut selected_provider = None;
-    let grab = |selected_provider: &mut Option<usize>| -> Result<(Image, String)> {
-        let frame = capture_service
-            .execute_stable(
-                platform::host::CaptureAction::Area(platform::core::Rect {
-                    x: area.x,
-                    y: area.y,
-                    w: area.w,
-                    h: area.h,
-                }),
-                selected_provider,
-            )
+    let mut capture_session = platform::host::CaptureSession::new(&capture_service);
+    let grab = |session: &mut platform::host::CaptureSession<'_>| -> Result<(Image, String)> {
+        let frame = session
+            .capture(platform::host::CaptureAction::Area(platform::core::Rect {
+                x: area.x,
+                y: area.y,
+                w: area.w,
+                h: area.h,
+            }))
             .map_err(|error| anyhow::anyhow!(error.to_string()))?;
         let source = frame.source.clone();
         let image = Image::from_rgba(
@@ -330,30 +325,26 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
         )?;
         Ok((image, source))
     };
-    let background_frame = capture_service
-        .execute_stable(
-            platform::host::CaptureAction::Area(platform::core::Rect {
-                x: s.bounds.x,
-                y: s.bounds.y,
-                w: s.bounds.w,
-                h: s.bounds.h,
-            }),
-            &mut selected_provider,
-        )
+    let background_frame = capture_session
+        .capture(platform::host::CaptureAction::Area(platform::core::Rect {
+            x: s.bounds.x,
+            y: s.bounds.y,
+            w: s.bounds.w,
+            h: s.bounds.h,
+        }))
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     let background = Image::from_rgba(
         background_frame.pixels.width as i32,
         background_frame.pixels.height as i32,
         &background_frame.pixels.rgba,
     )?;
-    let (first_image, first_source) = grab(&mut selected_provider)?;
+    let (first_image, first_source) = grab(&mut capture_session)?;
     eprintln!(
         "[scroll] initial frame source={} size={}x{}",
         first_source, first_image.w, first_image.h
     );
     let mut strip = Strip::new(first_image);
     let first = strip.height();
-    use nsh_platform_linux::gtk4::glib::object::ObjectType;
     let prefs = crate::preferences::current();
     let bounds = preview_bounds(s.bounds, r);
     // Keep the full overlay visible for the whole capture so the preview
@@ -372,7 +363,7 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
         env!("OUT_DIR"),
         "/Preview.js"
     ))));
-    let win = Window::preview(display, view.widget().as_ptr().cast(), r, background)?;
+    let win = Window::preview(display, view.widget(), r, background)?;
     let show = || {
         win.place(
             display,
@@ -429,7 +420,7 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
         {
             break;
         }
-        let (next, source) = match grab(&mut selected_provider) {
+        let (next, source) = match grab(&mut capture_session) {
             Ok(next) => next,
             Err(error) => {
                 eprintln!("[scroll] sample capture failed: {error:#}");
@@ -473,6 +464,21 @@ pub fn run(s: &Screen, r: Rect) -> Result<Option<Image>> {
             }
         }
     }
+    let metrics = capture_session.metrics();
+    crate::capture::profile_capture(
+        "scroll-session",
+        format_args!(
+            "samples={} failed_samples={} total_ms={:.2} average_ms={:.2} provider={} last_source={} last_size={}x{}",
+            metrics.samples,
+            metrics.failed_samples,
+            metrics.total_ms,
+            metrics.average_ms,
+            metrics.provider.as_deref().unwrap_or("unknown"),
+            metrics.last_source.as_deref().unwrap_or("unknown"),
+            metrics.last_width.unwrap_or_default(),
+            metrics.last_height.unwrap_or_default(),
+        ),
+    );
     if !appended {
         return Ok(None);
     }
@@ -511,6 +517,11 @@ mod tests {
         };
         let mut strip = Strip::new(frame(0)?);
         assert_eq!(strip.push(frame(0)?)?, PushResult::Unmatched);
+        assert_eq!(strip.push(frame(310)?)?, PushResult::Unmatched);
+        assert_eq!(
+            strip.push(Image::new(w as i32, 240)?)?,
+            PushResult::Unmatched
+        );
         for y in [73, 166, 254, 310] {
             assert_eq!(strip.push(frame(y)?)?, PushResult::Appended)
         }

@@ -8,10 +8,27 @@ pub mod core;
 pub mod host;
 #[path = "platform/image.rs"]
 pub mod image;
+#[cfg(target_os = "linux")]
+#[path = "platform/pipewire.rs"]
+pub mod pipewire;
 #[path = "platform/plugins.rs"]
 pub mod plugins;
 #[path = "platform/sdk.rs"]
 pub mod sdk;
+#[path = "platform/shortcut_supervisor.rs"]
+pub mod shortcut_supervisor;
+#[cfg(target_os = "linux")]
+#[path = "platform/wayland_direct.rs"]
+pub mod wayland_direct;
+#[cfg(target_os = "linux")]
+#[path = "platform/wayland_ext.rs"]
+pub mod wayland_ext;
+#[cfg(target_os = "linux")]
+#[path = "platform/wayland_frame.rs"]
+mod wayland_frame;
+#[cfg(target_os = "linux")]
+#[path = "platform/wayland_hotkey.rs"]
+pub mod wayland_hotkey;
 
 #[cfg(target_os = "linux")]
 #[path = "platform/linux.rs"]
@@ -34,6 +51,9 @@ pub mod linux_shortcuts;
 #[cfg(target_os = "linux")]
 #[path = "platform/linux_tray.rs"]
 pub mod linux_tray;
+#[cfg(target_os = "linux")]
+#[path = "platform/portal_request.rs"]
+pub(crate) mod portal_request;
 
 #[cfg(target_os = "macos")]
 #[path = "platform/macos.rs"]

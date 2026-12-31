@@ -14,8 +14,10 @@ services through explicit providers:
 - `src/capture.rs` contains shared Linux monitor geometry plus isolated
   compositor enhancement helpers; `src/platform/linux_capture.rs` owns the
   X11 and Wayland capture provider routing.
-- `src/shortcuts.rs` owns the KDE `KGlobalAccel` fallback while
-  `src/platform/linux_shortcuts.rs` owns the portal GlobalShortcuts path.
+- `src/shortcuts.rs` owns the KDE `KGlobalAccel` adapter while
+  `src/platform/linux_shortcuts.rs` owns the Portal GlobalShortcuts and native
+  Wayland shortcut adapters. The host keeps detected backend, registered
+  backend, listener health, and fallback diagnostics separate.
 - `src/tray.rs`, `src/icons.rs`, `src/native.rs`, `src/settings.rs`, and
   `src/window.rs` depend on Linux GTK bindings and/or the Linux NSH runtime.
 - `build.rs` unconditionally links Linux shared libraries.
@@ -190,19 +192,31 @@ the rendering/interaction host for the returned frames.
 
 ## Architecture health
 
+PipeWire 的 raw frame 转换使用共享 `PixelBufferPool`。`PixelBuffer` 携带一个受控的回收句柄，离开当前帧生命周期时自动把 RGBA allocation 归还到对应 pool。平台边界只传递已经验证的 RGBA 数据，业务层不持有 PipeWire buffer 或 DMA-BUF handle。这个机制限制了持续采样中的分配次数，同时保留普通 `PixelBuffer::new` 的独立所有权语义。
+
+快捷键注册返回 `ShortcutRegistration`，同时记录探测到的后端和实际注册后端。Linux Portal 失败并回退到 KGlobalAccel 时，UI、listener supervisor 和诊断输出使用实际注册后端，避免把“检测到 Portal”误报成“Portal 已生效”。
+
 The project is suitable for continued multi-platform development, with a
 healthy but incomplete boundary:
 
 - **Healthy**: data-only capture contracts, typed platform errors, capability
   grants, one session router, and protocol-specific providers are in place.
 - **Implemented**: sandbox detection, `MYSHOT_BACKEND` overrides, Wayland
-  Registry capability probing, `BackendCaps`, native X11 routing with EWMH
-  frame extents, per-output frame cropping with scale metadata, compositor
-  enhancement fallback, and portal-first global shortcut selection.
-- **Remaining by design**: in-process `ext-image-copy-capture-v1` and
-  `zwlr-screencopy` buffer bindings are Phase 2 work; the current protocol
-  route uses the `grim` protocol client bridge. ScreenCast+PipeWire streaming
-  remains Phase 3 for persistent window/region frames and long capture.
+  Registry capability probing through `wayland-client`, `BackendCaps`, native
+  X11 routing with EWMH frame extents, per-output frame cropping with scale
+  metadata, in-process wlroots `zwlr-screencopy` + wl_shm capture for the
+  supported single-output targets, compositor enhancement fallback, and
+  portal-first global shortcut selection.
+- **Implemented with session evidence still open**: `ext-image-copy-capture-v1`
+  now has an in-process Rust `wl_shm` provider and is selected before
+  `wlr-screencopy` when the Registry advertises it. Direct multi-output frame
+  composition remains a separate provider task. ScreenCast+PipeWire now has a shared
+  stream, buffer and conversion adapter. Portal PipeWire capture runs through a
+  dedicated worker thread. The worker keeps the Portal session, restricted
+  PipeWire core and stream lifecycle together, while the application sees only
+  `CaptureProvider` requests and `CapturedFrame` values. This avoids creating a
+  new permission session for every long-screenshot sample. Real Portal remote
+  session, hotplug and long-capture performance evidence remain open.
 - **Validation**: code-level compatibility is implemented, but real GNOME,
   KDE, niri and UKUI/Kylin sessions are still required before claiming
   hardware-level completion.
@@ -242,9 +256,8 @@ window can always read or place pixels.
 ## Incremental migration plan
 
 1. Keep the current host/provider contracts as the stable seam.
-2. Replace the `grim` bridge with direct wlroots
-   `ext-image-copy-capture-v1`/`wlr-screencopy` buffer bindings behind the
-   Wayland provider.
+2. Extend the existing direct wlroots and ext-image-copy providers with
+   multi-output composition and dmabuf support behind the Wayland provider.
 3. Add ScreenCast Portal + PipeWire for continuous window/region frames and
    long capture without repeated still-image requests.
 4. Move Wayland clipboard ownership into a host-owned lifetime service.
@@ -270,3 +283,22 @@ NSH's `AppView` model is a good fit for NuxShot's control center and settings,
 but compositor-sensitive screen capture must remain an injected NuxShot
 service. That separation lets the same shell run on Linux, Windows and macOS
 without pretending that their capture and permission models are identical.
+
+## Cross-platform completion contract
+
+The complete implementation plan, environment detection policy and acceptance matrix live in `docs/cross-platform-master-plan.md`. The actionable queue lives in `docs/todo.md`.
+
+`src/platform/shortcut_supervisor.rs` owns platform-neutral shortcut listener health and retry lifecycle. Providers continue to own their native registration and event stream. A listener disconnect enters `Degraded`, attempts provider re-registration with exponential backoff, and becomes `Disconnected` only after the retry policy is exhausted.
+
+The platform-independent core must continue moving when the current host lacks a native SDK. Capture contracts, stable provider sessions, frame metadata, shortcut health, supervisor lifecycle, backend selection, diagnostics and provider mocks are environment-independent work.
+
+Native Wayland frame bindings, Portal ScreenCast plus PipeWire, Windows MSVC and ARM64 OCR, macOS global hotkeys, signing and notarization are environment-owned work. They must be scheduled on the matching runner and must report their exact prerequisite. They cannot change the shared contracts.
+
+A feature reaches completion in four stages.
+
+1. `implemented` means code and unit tests exist.
+2. `build-verified` means the target compiles on its target runner.
+3. `session-verified` means a real desktop session passes the scenario.
+4. `release-verified` means the installed and signed artifact passes smoke tests.
+
+The project must record the highest completed stage for every platform capability.
